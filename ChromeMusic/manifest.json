@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "Sela \u00b7 YouTube Music",
+  "version": "0.2.0",
+  "description": "Shows and controls YouTube Music playback in Sela.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuJ4c9DlKGqrbVXeXibOEYTiO78WlpnSXS5bCsbUxFwP0zxQVvN6+eB9Y6sRuQrSM0S5bVEovgMQJGlO7TfwlBNhFaVW7QlfGk1h5+rcNkIbc0sOhDQP8uoc81F0WD6ByRPU3ZklZ0j1GQQFCZHB5xIKftDOj2iHhiVxlYW4ZO/Noqjb1ZMze26F585yAbkCgO0rCIHxrdv2W4aItWXXgmKNr/C9QI/J2OM7qapgE24iE9+xbwPZ6dw3R4vO5rpFVMT4MH0aS982sHDSaCkaCUs4V30UyN1zZV4pF/4ftUVxn+WkjSsjQBesRYKg3dW7ZANtyBMTWKzFYLOqdZeNrRwIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://music.youtube.com/*"
+      ],
+      "js": [
+        "player.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

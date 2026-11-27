@@ -1,0 +1,56 @@
+# Sela
+
+Sela menampilkan musik, timer, kalender, dan status aktivitas AI di sekitar notch Mac. Sela juga punya riwayat clipboard dan rak sementara untuk file.
+
+## Instalasi
+
+Butuh Mac dengan Apple silicon dan macOS 14 Sonoma atau lebih baru.
+
+1. Buka [GitHub Releases](https://github.com/Widyasa/Sela/releases/latest) dan unduh file `.dmg` dari bagian **Assets**.
+2. Buka DMG, lalu seret `Sela.app` ke folder **Applications**. Jika sedang memperbarui Sela, tutup app lama lewat menu bar sebelum menggantinya.
+3. Buka **Applications → Sela**. Setelah berjalan, Sela tampil di menu bar. Kamu bisa mengeluarkan disk image dari Finder.
+
+Build ini belum dinotariskan oleh Apple. Jika macOS menolak membukanya dan kamu memercayai sumber unduhannya, buka **System Settings → Privacy & Security → Open Anyway** setelah mencoba membuka Sela. [Panduan Apple](https://support.apple.com/en-us/102445)
+
+## Build dari source
+
+Clone repo, buka `MacNotch.xcodeproj` di Xcode, lalu pilih scheme **MacNotch** dan tujuan **My Mac**. Build rilis ini diverifikasi dengan Xcode 27.2. Untuk build Release dari Terminal, jalankan perintah berikut di root repo.
+
+```sh
+git clone https://github.com/Widyasa/Sela.git
+cd Sela
+xcodebuild -project MacNotch.xcodeproj -scheme MacNotch \
+  -configuration Release -destination 'generic/platform=macOS' \
+  -derivedDataPath build ARCHS=arm64 build
+```
+
+Hasil build ada di `build/Build/Products/Release/Sela.app`.
+
+## Panel
+
+Hover di dekat notch atau klik bagian tengah untuk membuka panel. Panel menutup saat kursor meninggalkan panel dan tombol aktivitas. Kamu juga bisa membukanya lewat Open Sela di menu bar. Aktivitas lain muncul sebagai tombol di luar panel. Klik tombol untuk mengganti aktivitas yang tampil. Badge selesai AI tampil selama 4,5 detik sebelum panel kembali ke aktivitas berikutnya. Settings bisa mengatur urutan dan visibilitas tab, sisi tombol aktivitas, dan tampilan saat fullscreen.
+
+Saat dibuka pertama kali dari Applications, Sela mendaftarkan diri agar muncul kembali setelah login. Pengaturan ini bisa diubah dari **Settings → Open at Login**. Jika macOS meminta persetujuan, klik **Open Login Items…**.
+
+## Sambungkan fitur
+
+- **Timer** — Buat Shortcut bernama **Mac Notch Timer** dengan aksi **Start Timer**. Pilih **Shortcut Input** sebagai Duration dan **seconds** sebagai satuan. Setelah disiapkan, masukkan durasi di tab Timer lalu pilih **Start in Clock**. Beri Sela izin Accessibility agar countdown terhubung ke timer dari Mac Notch, Clock, atau Siri. Sela membaca countdown dari menu bar dan jendela Clock saat tersedia. Gunakan **Pause**, **Resume**, dan **Stop** di tab Timer untuk mengontrol timer Clock dari Sela.
+- **Codex dan Work di aplikasi ChatGPT Mac** — Sela membaca status mulai, selesai, dan batal dari file sesi lokal. Aktivitas ini dapat tampil tanpa Accessibility atau pemasangan hook untuk desktop.
+- **ChatGPT Chat** — Buka tab **AI** dan pilih **Connect ChatGPT**. Sela akan meminta Accessibility jika diperlukan. Sela membaca label kontrol untuk menilai aktivitas. Jika aktivitas berhenti tanpa event akhir yang terverifikasi, status tampil sebagai belum tersedia.
+- **Limit Codex** — Buka **AI → Usage** untuk melihat persentase sisa dan waktu reset yang dilaporkan Codex. Panel memakai akun yang sudah masuk di Codex, menyimpan bacaan terakhir selama app berjalan, dan bisa diperbarui lewat **Refresh**.
+- **Claude dan Cursor desktop** — Sela membaca indikator antarmuka saat Accessibility aktif. Tanda selesai berasal dari event penyedia yang mengonfirmasi hasil.
+- **Hook Cursor, Codex, dan Claude Code** — Pilih AI → Set up local hooks dan tambahkan penyedia yang dipakai. Pengaturan yang ada dipertahankan dan tersimpan salinan cadangan sebelum perubahan pertama. Mulai sesi baru setelah memasang. Codex dapat meminta review dan persetujuan hook. Jika Sela.app dipindahkan, jalankan pemasangan ulang agar path hook sesuai.
+- **Apple Music dan Spotify** — Saat Music menjadi aktivitas utama, island menampilkan judul dan cover lagu. Di tab Music, pilih pemutar dan klik Connect untuk mengaktifkan kontrol playback dan membaca cover. macOS akan meminta Automation jika diperlukan. Tombol Lyrics mencari teks melalui LRCLIB dengan judul dan artis. Sinkronisasi tersedia jika data berisi timestamp.
+- **YouTube Music** — Pilih YouTube Music di tab Music, lalu klik Set up Chrome. Finder akan menampilkan folder ChromeMusic. Di chrome://extensions, aktifkan Developer mode dan pilih Load unpacked untuk folder tersebut. Buka ulang music.youtube.com atau web app-nya. Jika Sela.app dipindahkan, jalankan Set up Chrome lagi untuk memperbarui path.
+- **Calendar** — Klik Connect Calendar untuk menampilkan agenda macOS. Pilih tanggal pada grid untuk melihat agenda hari itu.
+- **Clipboard** — Aktifkan Clipboard history, lalu salin teks, link atau screenshot ke clipboard. Klik hasil untuk menyalin kembali. Riwayat lokal menyimpan hingga 50 item selama maksimal 24 jam. Saat aktif, app mengecek clipboard setiap 125 ms. Salinan yang langsung tertimpa sebelum sempat dibaca masih bisa terlewat. Untuk langsung menyalin screenshot area, gunakan Control–Shift–Command–4.
+- **Files** — Drag file ke notch untuk membuka rak. Drag nama file dari rak ke tujuan untuk mengirim salinan. Tombol hapus di rak hanya menghapus referensi atau salinan yang dibuat app.
+
+## Uji event AI lokal
+
+Jika app berjalan, terminal di folder yang memuat Sela.app bisa mengirim event uji berikut.
+
+    printf '%s\n' '{"conversation_id":"demo"}' | ./Sela.app/Contents/MacOS/Sela hook cursor beforeSubmitPrompt
+    printf '%s\n' '{"conversation_id":"demo","status":"completed"}' | ./Sela.app/Contents/MacOS/Sela hook cursor stop
+
+Event berisi status dan ID sesi. Hook tidak menyimpan isi prompt atau jawaban.
