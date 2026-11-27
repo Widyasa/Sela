@@ -6,7 +6,7 @@ final class CodexDesktopMonitor {
     private let root: URL
     private let reader: CodexDesktopSessions
     private var stream: FSEventStreamRef?
-    private var fallback: Task<Void, Never>?
+    private var polling: Task<Void, Never>?
     private let deliveryQueue = DispatchQueue(label: "dev.widyasa.sela.codex-events", qos: .utility)
 
     init(codexHome: URL? = nil, onEvents: @escaping @Sendable ([HookEvent]) -> Void) {
@@ -19,8 +19,16 @@ final class CodexDesktopMonitor {
 
     @discardableResult
     func start() -> Bool {
-        if stream != nil || fallback != nil { return true }
+        if polling != nil { return true }
         guard FileManager.default.fileExists(atPath: root.path) else { return false }
+        // FSEvents is the fast path. Recheck the files in case a write notification is delayed or dropped.
+        polling = Task { [reader] in
+            while !Task.isCancelled {
+                await reader.consumeRecent()
+                do { try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(500)) }
+                catch { return }
+            }
+        }
         var context = FSEventStreamContext()
         context.info = Unmanaged.passUnretained(reader).toOpaque()
         context.retain = { pointer in
@@ -35,40 +43,25 @@ final class CodexDesktopMonitor {
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents)
         guard let candidate = FSEventStreamCreate(nil, Self.receive, &context, [root.path] as CFArray,
                                                   FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.35, flags)
-        else {
-            startFallback()
-            return true
-        }
+        else { return true }
         FSEventStreamSetDispatchQueue(candidate, deliveryQueue)
         if FSEventStreamStart(candidate) {
             stream = candidate
-            return true
         } else {
             FSEventStreamInvalidate(candidate)
             FSEventStreamRelease(candidate)
-            startFallback()
-            return true
         }
+        return true
     }
 
     func stop() {
-        fallback?.cancel()
-        fallback = nil
+        polling?.cancel()
+        polling = nil
         guard let stream else { return }
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
         self.stream = nil
-    }
-
-    private func startFallback() {
-        fallback = Task { [reader] in
-            while !Task.isCancelled {
-                await reader.consumeRecent()
-                do { try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(500)) }
-                catch { return }
-            }
-        }
     }
 
     nonisolated private static let receive: FSEventStreamCallback = { _, context, _, rawPaths, _, _ in
@@ -101,8 +94,10 @@ actor CodexDesktopSessions {
     private struct Position {
         let session: String?
         var offset: UInt64 = 0
+        var isRunning = false
     }
 
+    private let readSize: UInt64 = 512 * 1024
     private let directory: URL
     private let onEvents: @Sendable ([HookEvent]) -> Void
     private var positions: [String: Position] = [:]
@@ -116,9 +111,13 @@ actor CodexDesktopSessions {
     }
 
     func consume(paths: [String]) {
-        let candidates = Set(paths).filter {
-            $0.hasPrefix(directory.path + "/") && $0.hasSuffix(".jsonl")
-        }
+        let prefix = directory.path + "/"
+        let candidates = Set(paths.compactMap { path -> String? in
+            guard path.hasSuffix(".jsonl") else { return nil }
+            if path.hasPrefix(prefix) { return path }
+            let resolved = URL(filePath: path).resolvingSymlinksInPath().path
+            return resolved.hasPrefix(prefix) ? resolved : nil
+        })
         let events = candidates.flatMap { read(path: $0) }.sorted { $0.sentAt < $1.sentAt }
         if !events.isEmpty { onEvents(events) }
     }
@@ -140,7 +139,9 @@ actor CodexDesktopSessions {
                 return file.path
             }
         }
-        consume(paths: paths)
+        // A resumed conversation can keep writing to the folder where it originally started.
+        let runningPaths = positions.keys.filter { positions[$0]?.isRunning == true }
+        consume(paths: paths + runningPaths)
     }
 
     private func read(path: String) -> [HookEvent] {
@@ -166,19 +167,33 @@ actor CodexDesktopSessions {
         guard var position else { return [] }
         defer { positions[path] = position }
         guard let session = position.session, fileSize > position.offset else { return [] }
-        let start = max(position.offset, fileSize - min(fileSize, 512 * 1024))
-        let startsMidRecord = start > position.offset
-        guard (try? stream.seek(toOffset: start)) != nil,
-              let data = try? stream.read(upToCount: Int(fileSize - start)),
-              let lastNewline = data.lastIndex(of: 10) else { return [] }
         let initial = position.offset == 0
-        position.offset = start + UInt64(lastNewline + 1)
-        var lines = data[..<lastNewline].split(separator: 10, omittingEmptySubsequences: false)[...]
-        if startsMidRecord { lines = lines.dropFirst() }
-        let events = lines.compactMap { event(from: Data($0), session: session) }
-        if initial {
-            return events.filter { Date.now.timeIntervalSince($0.sentAt) < 8 }
+        // Only limit the initial history scan. A live session can append several megabytes between reads.
+        var readOffset = initial ? fileSize - min(fileSize, readSize) : position.offset
+        var skipFirstLine = readOffset > position.offset
+        guard (try? stream.seek(toOffset: readOffset)) != nil else { return [] }
+
+        var buffer = Data()
+        var events: [HookEvent] = []
+        while readOffset < fileSize,
+              let chunk = try? stream.read(upToCount: Int(min(readSize, fileSize - readOffset))),
+              !chunk.isEmpty {
+            readOffset += UInt64(chunk.count)
+            let lastNewline = chunk.lastIndex(of: 10).map { buffer.count + $0 }
+            buffer.append(chunk)
+            guard let lastNewline else { continue }
+
+            var lines = buffer[..<lastNewline].split(separator: 10, omittingEmptySubsequences: false)[...]
+            if skipFirstLine { lines = lines.dropFirst() }
+            skipFirstLine = false
+            events.append(contentsOf: lines.compactMap { event(from: Data($0), session: session) })
+            buffer = Data(buffer[(lastNewline + 1)...])
+            position.offset = readOffset - UInt64(buffer.count)
         }
+        if initial {
+            events = events.filter { Date.now.timeIntervalSince($0.sentAt) < 8 }
+        }
+        if let latest = events.last { position.isRunning = latest.phase == .running }
         return events
     }
 
