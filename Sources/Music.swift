@@ -27,11 +27,12 @@ struct Track: Codable, Equatable, Sendable {
     let artist: String
     let album: String
     let artwork: Data?
-    let imageURL: URL?
+    var imageURL: URL?
     let playing: Bool
     let position: Double
     let duration: Double
     let captured: Date
+    var appleID: String? = nil
 
     var identity: String { [title, artist, album].joined(separator: "|") }
 
@@ -49,6 +50,7 @@ enum MusicCommand: String, Codable, Sendable {
     struct Reading: Sendable {
         let track: Track?
         var muted = false
+        var needsRefresh = false
     }
 
     var appleEventVerb: String? {
@@ -142,14 +144,11 @@ enum MusicCommand: String, Codable, Sendable {
             if let appleEventVerb { _ = try sendEvent("hook", appleEventVerb, target: target) }
             let state = try musicProperty("pPlS", target: target)?.enumCodeValue
             if state == fourCC("kPSS") { return .success(Reading(track: nil)) }
-            guard let current = objectSpecifier(want: "prop", form: "prop", key: NSAppleEventDescriptor(typeCode: fourCC("pTrk"))),
-                  let title = try musicProperty("pnam", of: current, target: target)?.stringValue,
-                  !title.isEmpty else { return .success(Reading(track: nil)) }
-            let artist = (try? musicProperty("pArt", of: current, target: target))?.stringValue ?? ""
-            let album = (try? musicProperty("pAlb", of: current, target: target))?.stringValue ?? ""
-            let position = (try? musicProperty("pPos", target: target))?.doubleValue ?? 0
-            let duration = (try? musicProperty("pDur", of: current, target: target))?.doubleValue ?? 0
-            let sameTrack = previousTrack?.title == title && previousTrack?.artist == artist && previousTrack?.album == album
+            guard let current = try musicProperty("pTrk", target: target),
+                  current.descriptorType == fourCC("obj "),
+                  let song = try musicTrack(current, target: target) else { return .success(Reading(track: nil)) }
+
+            let sameTrack = previousTrack.map { song.matchesAppleTrack($0) } == true
             var image = sameTrack ? previousTrack?.artwork : nil
             if image == nil, let cover = objectSpecifier(
                 want: "cArt", form: "indx", key: NSAppleEventDescriptor(int32: 1), of: current
@@ -157,14 +156,22 @@ enum MusicCommand: String, Codable, Sendable {
                 image = Self.smallArtwork((try? musicProperty("pRaw", of: cover, target: target))?.data)
                     ?? Self.smallArtwork((try? musicProperty("pPCT", of: cover, target: target))?.data)
             }
-            let playing = state == fourCC("kPSP")
+            let position = (try? musicProperty("pPos", target: target))?.doubleValue ?? 0
+            let latestState = try musicProperty("pPlS", target: target)?.enumCodeValue
+            if latestState == fourCC("kPSS") { return .success(Reading(track: nil)) }
+            guard let latest = try musicProperty("pTrk", target: target),
+                  let latestSong = try musicTrack(latest, target: target), song.matchesAppleTrack(latestSong) else {
+                return .success(Reading(track: nil, needsRefresh: true))
+            }
+            let playing = latestState == fourCC("kPSP")
             let muted = playing && (
                 (try? musicProperty("pMut", target: target))?.booleanValue == true ||
                 (try? musicProperty("pVol", target: target))?.int32Value == 0
             )
-            return .success(Reading(track: Track(title: title, artist: artist, album: album, artwork: image, imageURL: nil,
-                                                 playing: playing, position: position, duration: duration, captured: .now),
-                                    muted: muted))
+            return .success(Reading(track: Track(title: song.title, artist: song.artist, album: song.album,
+                                                 artwork: image, imageURL: sameTrack ? previousTrack?.imageURL : nil,
+                                                 playing: playing, position: max(0, position), duration: song.duration,
+                                                 captured: .now, appleID: song.appleID), muted: muted))
         } catch {
             let code = (error as NSError).code
             if code == -1728 { return .success(Reading(track: nil)) }
@@ -172,6 +179,17 @@ enum MusicCommand: String, Codable, Sendable {
                 ? "Allow Apple Music in System Settings → Privacy & Security → Automation."
                 : "Apple Music did not return playback (Apple event \(code))."))
         }
+    }
+
+    private func musicTrack(_ reference: NSAppleEventDescriptor, target: NSAppleEventDescriptor) throws -> Track? {
+        // Music resolves the reference to one track and returns its metadata in a single reply.
+        guard let properties = try musicProperty("pALL", of: reference, target: target),
+              let title = properties.forKeyword(fourCC("pnam"))?.stringValue, !title.isEmpty else { return nil }
+        let id = properties.forKeyword(fourCC("pPIS"))?.stringValue
+        return Track(title: title, artist: properties.forKeyword(fourCC("pArt"))?.stringValue ?? "",
+                     album: properties.forKeyword(fourCC("pAlb"))?.stringValue ?? "", artwork: nil, imageURL: nil,
+                     playing: false, position: 0, duration: max(0, properties.forKeyword(fourCC("pDur"))?.doubleValue ?? 0),
+                     captured: .now, appleID: id.flatMap { $0.isEmpty ? nil : $0 })
     }
 
     private func musicProperty(_ name: String, of container: NSAppleEventDescriptor? = nil,
@@ -233,18 +251,18 @@ final class MusicLibrary: NSObject, ObservableObject {
     @Published private(set) var errors: [MusicProvider: String] = [:]
     @Published private(set) var loading: Set<MusicProvider> = []
     @Published private(set) var controlling: Set<MusicProvider> = []
-    @Published private(set) var lyricsOpen = false
-    @Published private(set) var lyrics: Lyrics?
-    @Published private(set) var lyricsMessage: String?
     var changed: (() -> Void)?
     private var pendingRefresh: Set<MusicProvider> = []
     private var pendingControl: [MusicProvider: MusicCommand] = [:]
     private var playbackRevision: [MusicProvider: UInt64] = [:]
     private var appleRetry: Task<Void, Never>?
+    private var appleCoverTask: Task<Void, Never>?
+    private var appleCoverRequest: UUID?
+    private var appleCoverResults: [String: AppleMusicArtwork.Result] = [:]
+    private var expectedAppleTrack: Track?
     private var appleRetriesRemaining = 0
     private var expectsApplePlayback = false
-    private var lyricsTask: Task<Void, Never>?
-    private var cachedLyrics: [String: Lyrics] = [:]
+    private var cachedLyrics: [String: (lyrics: Lyrics?, expires: Date)] = [:]
     private var chrome: ChromeMusicBridge?
     private var manualProvider = false
 
@@ -255,16 +273,27 @@ final class MusicLibrary: NSObject, ObservableObject {
         center.addObserver(self, selector: #selector(playerChanged(_:)), name: Notification.Name("com.spotify.client.PlaybackStateChanged"), object: nil)
         chrome = ChromeMusicBridge { [weak self] track in self?.replace(track, for: .youtube) }
         chrome?.start()
+        Task { [weak self] in
+            // Reconcile playback even when Music drops an update notification.
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(8), tolerance: .seconds(1)) } catch { return }
+                guard let self else { return }
+                if connected.contains(.apple), !loading.contains(.apple),
+                   !NSRunningApplication.runningApplications(withBundleIdentifier: MusicProvider.apple.bundleID).isEmpty {
+                    run(.read, provider: .apple)
+                }
+            }
+        }
     }
 
     var track: Track? { tracks[provider] }
-    var playingTrack: Track? {
-        if let track, track.playing { return track }
-        return MusicProvider.allCases.compactMap { tracks[$0] }.first(where: \.playing)
+    var playingProvider: MusicProvider? {
+        if track?.playing == true { return provider }
+        return MusicProvider.allCases.first { tracks[$0]?.playing == true }
     }
+    var playingTrack: Track? { playingProvider.flatMap { tracks[$0] } }
 
     func select(_ provider: MusicProvider) {
-        if self.provider != provider { closeLyrics() }
         self.provider = provider
         manualProvider = true
         if connected.contains(provider) { run(.read, provider: provider) }
@@ -320,7 +349,10 @@ final class MusicLibrary: NSObject, ObservableObject {
             } else {
                 playbackRevision[provider, default: 0] &+= 1
                 pendingControl[provider] = nil
-                if provider == .apple { setApplePlaybackExpected(false) }
+                if provider == .apple {
+                    setApplePlaybackExpected(false)
+                    expectedAppleTrack = nil
+                }
                 replace(nil, for: provider)
             }
             return
@@ -359,8 +391,10 @@ final class MusicLibrary: NSObject, ObservableObject {
         }
         if command != .read { controlling.insert(provider) }
         if provider == .apple {
+            if command != .read { expectedAppleTrack = nil }
             if command == .play { setApplePlaybackExpected(true) }
             if command == .pause { setApplePlaybackExpected(false) }
+            if command == .next || command == .previous { appleRetriesRemaining = 3 }
         }
         loading.insert(provider)
         let previousTrack = tracks[provider]
@@ -390,6 +424,15 @@ final class MusicLibrary: NSObject, ObservableObject {
         switch result {
         case .success(let reading):
             if provider == .apple {
+                if reading.needsRefresh {
+                    _ = scheduleAppleRetry()
+                    return
+                }
+                if let expected = expectedAppleTrack,
+                   reading.track?.matchesAppleTrack(expected, allowMissingID: true) != true, scheduleAppleRetry() {
+                    return
+                }
+                expectedAppleTrack = nil
                 if expectsApplePlayback, reading.track?.playing != true {
                     if scheduleAppleRetry() { return }
                     errors[provider] = "Apple Music hasn’t started playback. Choose a playable track in Music."
@@ -397,13 +440,15 @@ final class MusicLibrary: NSObject, ObservableObject {
                     replace(reading.track, for: provider)
                     return
                 }
-                if reading.track?.playing == true {
-                    expectsApplePlayback = false
-                    if reading.track?.artwork == nil {
-                        _ = scheduleAppleRetry()
-                    } else {
-                        setApplePlaybackExpected(false)
+                expectsApplePlayback = false
+                if let next = reading.track, next.artwork == nil {
+                    if tracks[.apple]?.matchesAppleTrack(next, allowMissingID: true) != true {
+                        // Tracks first discovered by a read may publish artwork after metadata.
+                        appleRetriesRemaining = 3
                     }
+                    _ = scheduleAppleRetry()
+                } else {
+                    setApplePlaybackExpected(false)
                 }
             }
             errors[provider] = reading.muted ? "Apple Music is muted or its volume is at zero." : nil
@@ -440,52 +485,51 @@ final class MusicLibrary: NSObject, ObservableObject {
         for provider in connected { run(.read, provider: provider) }
     }
 
-    func openLyrics() {
-        guard track != nil else { return }
-        lyricsOpen = true
-        lookupLyrics()
-    }
-
-    func closeLyrics() {
-        guard lyricsOpen || lyrics != nil || lyricsMessage != nil else { return }
-        lyricsTask?.cancel()
-        lyricsOpen = false
-        lyrics = nil
-        lyricsMessage = nil
+    func lyrics(for track: Track) async throws -> Lyrics? {
+        let key = track.identity
+        if let cached = cachedLyrics[key], cached.expires > .now { return cached.lyrics }
+        let result = try await Lyrics.find(for: track)
+        try Task.checkCancellation()
+        if cachedLyrics.count >= 20 { cachedLyrics.removeAll(keepingCapacity: true) }
+        cachedLyrics[key] = (result, .now.addingTimeInterval(result == nil ? 300 : 3600))
+        return result
     }
 
     private func replace(_ next: Track?, for provider: MusicProvider) {
-        let priorIdentity = tracks[provider]?.identity
+        let prior = tracks[provider]
         tracks[provider] = next
+        if provider == .apple { updateAppleCover(previous: prior, current: next) }
         if next?.playing == true, track?.playing != true, !manualProvider { self.provider = provider }
-        if lyricsOpen, self.provider == provider, priorIdentity != next?.identity { lookupLyrics() }
         changed?()
     }
 
-    private func lookupLyrics() {
-        lyricsTask?.cancel()
-        lyrics = nil
-        guard let track else { lyricsMessage = "No song playing."; return }
-        if let cached = cachedLyrics[track.identity] {
-            lyrics = cached
-            lyricsMessage = nil
+    private func updateAppleCover(previous: Track?, current: Track?) {
+        if current?.matchesAppleTrack(previous, allowMissingID: true) != true || current?.artwork != nil {
+            appleCoverTask?.cancel()
+            appleCoverTask = nil
+            appleCoverRequest = nil
+        }
+        guard let current, connected.contains(.apple), current.artwork == nil, current.imageURL == nil, appleCoverTask == nil,
+              !current.artist.isEmpty, !current.album.isEmpty else { return }
+
+        let key = current.identity
+        if let cached = appleCoverResults[key], Date.now < cached.expires {
+            tracks[.apple]?.imageURL = cached.url
             return
         }
-        lyricsMessage = "Finding lyrics…"
-        lyricsTask = Task { [weak self] in
-            do {
-                let found = try await Lyrics.find(for: track)
-                guard !Task.isCancelled, let self else { return }
-                if let found {
-                    if cachedLyrics.count >= 20 { cachedLyrics.removeAll(keepingCapacity: true) }
-                    cachedLyrics[track.identity] = found
-                    lyrics = found
-                }
-                lyricsMessage = found == nil ? "Lyrics unavailable for this track." : nil
-            } catch {
-                guard !Task.isCancelled else { return }
-                self?.lyricsMessage = "Could not load lyrics."
-            }
+        let request = UUID()
+        appleCoverRequest = request
+        appleCoverTask = Task { [weak self] in
+            let url = try? await AppleMusicArtwork.find(for: current)
+            guard let self, appleCoverRequest == request, !Task.isCancelled else { return }
+            appleCoverTask = nil
+            appleCoverRequest = nil
+            if appleCoverResults.count >= 32 { appleCoverResults.removeAll(keepingCapacity: true) }
+            appleCoverResults[key] = AppleMusicArtwork.Result(url: url, expires: .now.addingTimeInterval(url == nil ? 90 : 3600))
+            guard current.matchesAppleTrack(tracks[.apple], allowMissingID: true), tracks[.apple]?.artwork == nil,
+                  let url else { return }
+            tracks[.apple]?.imageURL = url
+            changed?()
         }
     }
 
@@ -496,33 +540,181 @@ final class MusicLibrary: NSObject, ObservableObject {
            let state = (fields["Player State"] as? String)?.lowercased(),
            ["playing", "paused", "stopped"].contains(state) {
             playbackRevision[provider, default: 0] &+= 1
+            let next = state == "stopped" ? nil : Track.fromPlayerInfo(
+                fields, playing: state == "playing", previous: tracks[provider], apple: provider == .apple
+            )
             if provider == .apple {
                 setApplePlaybackExpected(state == "playing")
+                if state == "paused" { appleRetriesRemaining = 3 }
+                expectedAppleTrack = next
             }
-            if state == "stopped" {
-                replace(nil, for: provider)
-            } else if let track = Track.fromPlayerInfo(fields, playing: state == "playing", previous: tracks[provider]) {
-                replace(track, for: provider)
-            }
+            if state == "stopped" || next != nil { replace(next, for: provider) }
         }
         run(.read, provider: provider)
     }
 }
 
 extension Track {
-    static func fromPlayerInfo(_ fields: [AnyHashable: Any], playing: Bool, previous: Track?) -> Track? {
+    func matchesAppleTrack(_ other: Track?, allowMissingID: Bool = false) -> Bool {
+        guard let other, title == other.title, artist == other.artist, album == other.album else { return false }
+        if appleID != other.appleID, !allowMissingID || (appleID != nil && other.appleID != nil) { return false }
+        return duration <= 0 || other.duration <= 0 || abs(duration - other.duration) < 2
+    }
+
+    static func fromPlayerInfo(_ fields: [AnyHashable: Any], playing: Bool, previous: Track?, apple: Bool = false) -> Track? {
         let incomingTitle = (fields["Name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         guard let title = incomingTitle ?? (!playing ? previous?.title : nil) else { return nil }
         let sameTitle = previous?.title == title
         let artist = fields["Artist"] as? String ?? (sameTitle ? previous?.artist ?? "" : "")
         let album = fields["Album"] as? String ?? (sameTitle ? previous?.album ?? "" : "")
-        let sameTrack = sameTitle && previous?.artist == artist && previous?.album == album
+        let id = (fields["PersistentID"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let duration = (fields["Total Time"] as? NSNumber).map { $0.doubleValue / 1000 }
         let now = Date.now
-        return Track(title: title, artist: artist, album: album,
-                     artwork: sameTrack ? previous?.artwork : nil, imageURL: sameTrack ? previous?.imageURL : nil,
-                     playing: playing, position: sameTrack ? previous?.position(at: now) ?? 0 : 0,
-                     duration: duration ?? (sameTrack ? previous?.duration ?? 0 : 0), captured: now)
+        let incoming = Track(title: title, artist: artist, album: album, artwork: nil, imageURL: nil,
+                             playing: playing, position: 0, duration: duration ?? 0, captured: now, appleID: apple ? id : nil)
+        guard let previous else { return incoming }
+        let sameTrack = apple ? incoming.matchesAppleTrack(previous, allowMissingID: true) : incoming.identity == previous.identity
+        guard sameTrack else { return incoming }
+        return Track(title: title, artist: artist, album: album, artwork: previous.artwork, imageURL: previous.imageURL,
+                     playing: playing, position: previous.position(at: now),
+                     duration: duration ?? previous.duration, captured: now, appleID: apple ? id ?? previous.appleID : nil)
+    }
+}
+
+enum AppleMusicArtwork {
+    struct Result {
+        let url: URL?
+        let expires: Date
+    }
+
+    struct Song: Decodable {
+        let trackName: String?
+        let artistName: String?
+        let collectionName: String?
+        let trackTimeMillis: Int?
+        let artworkUrl100: URL?
+    }
+
+    private struct Response: Decodable { let results: [Song] }
+
+    static func find(for track: Track) async throws -> URL? {
+        let region = Locale.current.region?.identifier ?? "US"
+        if let artwork = try? await searchSongs(for: track, region: region) { return artwork }
+        try Task.checkCancellation()
+        return try await searchAlbums(for: track, region: region)
+    }
+
+    private static func searchSongs(for track: Track, region: String) async throws -> URL? {
+        var endpoint = URLComponents()
+        endpoint.scheme = "https"
+        endpoint.host = "itunes.apple.com"
+        endpoint.path = "/search"
+        endpoint.queryItems = [
+            URLQueryItem(name: "term", value: "\(track.title) \(track.artist)"),
+            URLQueryItem(name: "media", value: "music"),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "country", value: region),
+            URLQueryItem(name: "limit", value: "25")
+        ]
+        guard let url = endpoint.url else { return nil }
+        let data = try await fetch(url)
+        return match(track, in: try JSONDecoder().decode(Response.self, from: data).results)
+    }
+
+    private static func searchAlbums(for track: Track, region: String) async throws -> URL? {
+        // The public Apple Music catalog also contains releases missing from the iTunes search index.
+        var endpoint = URLComponents()
+        endpoint.scheme = "https"
+        endpoint.host = "music.apple.com"
+        endpoint.path = "/\(region.lowercased())/search"
+        endpoint.queryItems = [
+            URLQueryItem(name: "term", value: "\(track.album) \(track.artist)"),
+            URLQueryItem(name: "l", value: "en")
+        ]
+        guard let url = endpoint.url else { return nil }
+        let data = try await fetch(url)
+        guard data.count <= 2_000_000, let page = String(data: data, encoding: .utf8) else { return nil }
+        return try matchAlbum(track, in: page)
+    }
+
+    private static func fetch(_ url: URL) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 8))
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return data
+    }
+
+    static func matchAlbum(_ track: Track, in html: String) throws -> URL? {
+        let album = normalized(track.album, album: true)
+        let artist = normalized(track.artist)
+        guard !album.isEmpty, !artist.isEmpty,
+              let start = html.range(of: #"<script\b[^>]*\bid=["']serialized-server-data["'][^>]*>"#,
+                                     options: [.regularExpression, .caseInsensitive]),
+              let end = html.range(of: "</script>", options: .caseInsensitive, range: start.upperBound..<html.endIndex),
+              let catalog = try JSONSerialization.jsonObject(with: Data(html[start.upperBound..<end.lowerBound].utf8))
+                as? [String: Any],
+              let pages = catalog["data"] as? [[String: Any]] else { return nil }
+
+        var matches: Set<URL> = []
+        for page in pages {
+            let sections = (page["data"] as? [String: Any])?["sections"] as? [[String: Any]] ?? []
+            for section in sections {
+                for item in section["items"] as? [[String: Any]] ?? [] {
+                    let descriptor = item["contentDescriptor"] as? [String: Any]
+                    guard descriptor?["kind"] as? String == "album" else { continue }
+                    let name = item["title"] as? String ?? linkTitles(item["titleLinks"]).first
+                    let credit = (item["subtitle"] as? String)?.split(separator: "·", maxSplits: 1).last.map(String.init)
+                    let artistNames = credit.map { [$0] } ?? linkTitles(item["subtitleLinks"])
+                    guard normalized(name, album: true) == album, artistNames.map({ normalized($0) }).contains(artist),
+                          let image = (item["artwork"] as? [String: Any])?["dictionary"] as? [String: Any],
+                          let template = image["url"] as? String,
+                          let url = URL(string: template.replacingOccurrences(of: "{w}", with: "180")
+                            .replacingOccurrences(of: "{h}", with: "180").replacingOccurrences(of: "{f}", with: "jpg")),
+                          isAppleArtwork(url) else { continue }
+                    matches.insert(url)
+                }
+            }
+        }
+        // Multiple releases with different covers need a song-level match.
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private static func linkTitles(_ value: Any?) -> [String] {
+        (value as? [[String: Any]])?.compactMap { $0["title"] as? String } ?? []
+    }
+
+    static func match(_ track: Track, in songs: [Song]) -> URL? {
+        let title = normalized(track.title)
+        let artist = normalized(track.artist)
+        let album = normalized(track.album, album: true)
+        guard !title.isEmpty, !artist.isEmpty, !album.isEmpty else { return nil }
+
+        return songs.lazy.compactMap { song -> URL? in
+            guard normalized(song.trackName) == title, normalized(song.artistName) == artist,
+                  normalized(song.collectionName, album: true) == album,
+                  let artwork = song.artworkUrl100, isAppleArtwork(artwork) else { return nil }
+            if track.duration > 0, let millis = song.trackTimeMillis, abs(Double(millis) / 1000 - track.duration) > 5 {
+                return nil
+            }
+            return artwork
+        }.first
+    }
+
+    private static func isAppleArtwork(_ url: URL) -> Bool {
+        url.scheme == "https" && url.host?.hasSuffix(".mzstatic.com") == true
+    }
+
+    private static func normalized(_ value: String?, album: Bool = false) -> String {
+        var name = (value ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                                         locale: Locale(identifier: "en_US_POSIX"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if album {
+            for suffix in [" - single", " - ep"] where name.hasSuffix(suffix) {
+                name = String(name.dropLast(suffix.count))
+            }
+        }
+        return name
     }
 }
 
@@ -536,28 +728,66 @@ struct Lyrics: Sendable {
     let plain: String
     let rows: [Line]
 
-    private struct Response: Decodable {
+    struct Record: Decodable {
+        let trackName: String
+        let artistName: String
+        let albumName: String?
+        let duration: Double?
         let plainLyrics: String?
         let syncedLyrics: String?
     }
 
     static func find(for track: Track) async throws -> Lyrics? {
+        let title = withoutFeaturing(track.title)
+        guard !title.isEmpty, !track.artist.isEmpty else { return nil }
         var url = URLComponents()
         url.scheme = "https"
         url.host = "lrclib.net"
         url.path = "/api/search"
-        url.queryItems = [URLQueryItem(name: "track_name", value: track.title), URLQueryItem(name: "artist_name", value: track.artist)]
+        url.queryItems = [URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: track.artist)]
         guard let endpoint = url.url else { return nil }
         var request = URLRequest(url: endpoint, timeoutInterval: 12)
-        request.setValue("Sela/0.3.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("Sela/0.3.7 (https://github.com/Widyasa/Sela)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             if http.statusCode == 404 { return nil }
             throw URLError(.badServerResponse)
         }
-        let matches = try JSONDecoder().decode([Response].self, from: data)
-        guard let best = matches.first(where: { !($0.syncedLyrics ?? "").isEmpty || !($0.plainLyrics ?? "").isEmpty }) else { return nil }
-        return Lyrics(plain: best.plainLyrics ?? "", rows: parse(best.syncedLyrics ?? ""))
+        return match(track, in: try JSONDecoder().decode([Record].self, from: data))
+    }
+
+    static func match(_ track: Track, in records: [Record]) -> Lyrics? {
+        let title = normalized(withoutFeaturing(track.title))
+        let artist = normalized(track.artist)
+        let album = normalized(track.album)
+        guard !title.isEmpty, !artist.isEmpty else { return nil }
+        let matches = records.compactMap { record -> (lyrics: Lyrics, rank: Int, difference: Double)? in
+            let credit = normalized(record.artistName)
+            guard normalized(withoutFeaturing(record.trackName)) == title,
+                  credit == artist || credit.hasPrefix(artist + ",") else { return nil }
+            let difference = record.duration.map { track.duration > 0 ? abs($0 - track.duration) : 0 } ?? 0
+            guard difference <= 6 else { return nil }
+            let plain = record.plainLyrics?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rows = parse(record.syncedLyrics ?? "")
+            guard !plain.isEmpty || !rows.isEmpty else { return nil }
+            let exactAlbum = !album.isEmpty && normalized(record.albumName ?? "") == album
+            let rank = (rows.isEmpty ? 0 : 2) + (exactAlbum ? 1 : 0)
+            return (Lyrics(plain: plain, rows: rows), rank, difference)
+        }
+        return matches.min {
+            $0.rank == $1.rank ? $0.difference < $1.difference : $0.rank > $1.rank
+        }?.lyrics
+    }
+
+    private static func withoutFeaturing(_ title: String) -> String {
+        let range = title.range(of: #"(?i)\s+(?:[\(\[]\s*)?(?:feat\.?|ft\.?|featuring)\s+"#, options: .regularExpression)
+        return (range.map { String(title[..<$0.lowerBound]) } ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+                      locale: Locale(identifier: "en_US_POSIX"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     static func parse(_ source: String) -> [Line] {

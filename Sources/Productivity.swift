@@ -124,7 +124,11 @@ final class NotchCalendar: NSObject, ObservableObject {
 
     func events(on day: Date) -> [Entry] {
         guard let range = Calendar.current.dateInterval(of: .day, for: day) else { return [] }
-        return entries.filter { $0.starts < range.end && ($0.ends > range.start || $0.starts >= range.start) }
+        return Self.events(from: entries, during: range)
+    }
+
+    private static func events(from entries: [Entry], during range: DateInterval) -> [Entry] {
+        entries.filter { $0.starts < range.end && ($0.ends > range.start || $0.starts >= range.start) }
     }
 
     @objc nonisolated private func calendarChanged() {

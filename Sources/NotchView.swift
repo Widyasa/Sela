@@ -27,6 +27,13 @@ struct NotchView: View {
                     if model.expanded {
                         expanded
                             .frame(width: model.expandedSize.width, height: model.expandedSize.height)
+                            .overlay(alignment: .topTrailing) {
+                                if let status = model.codexStatus {
+                                    codexBadge(status)
+                                        .frame(height: model.topInset)
+                                        .padding(.trailing, 17)
+                                }
+                            }
                             .position(x: geometry.size.width / 2, y: model.expandedSize.height / 2)
                             .transition(.opacity)
                     } else {
@@ -60,10 +67,35 @@ struct NotchView: View {
     private func compactWing(showsStatus: Bool, width: CGFloat) -> some View {
         if width > 0 {
             Group {
-                if showsStatus { compactStatus } else { Color.clear }
+                if showsStatus {
+                    if model.compactPrimary == .ai, let status = model.codexStatus { codexBadge(status) }
+                    else { compactStatus }
+                } else if model.compactPrimary != .ai, let status = model.codexStatus {
+                    codexBadge(status)
+                } else {
+                    Color.clear
+                }
             }
             .frame(width: width)
         }
+    }
+
+    private func codexBadge(_ status: AIPhase) -> some View {
+        let completed = status == .completed
+        let title = completed ? "Codex done" : "Codex running"
+        let tint = completed ? doneTint : panelTint
+        return Button(action: model.openCodexActivity) {
+            Label(title, systemImage: completed ? "checkmark.circle.fill" : "sparkle")
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+                .foregroundStyle(tint)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(tint.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .help("Open Codex activity")
     }
 
     private var compactStatus: some View {
@@ -110,20 +142,9 @@ struct NotchView: View {
     private var expanded: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 4) {
-                ForEach(model.tabs, id: \.self) { feature in
-                    Button {
-                        model.showSettings = false
-                        model.choose(feature)
-                    } label: {
-                        let selected = model.tab == feature && !model.showSettings
-                        Label(feature.title, systemImage: feature.symbol)
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 9).frame(height: 30)
-                            .foregroundStyle(selected ? .white : .white.opacity(0.56))
-                            .background(selected ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                    }
-                    .buttonStyle(.plain)
+                ViewThatFits(in: .horizontal) {
+                    tabButtons(iconOnly: false).fixedSize(horizontal: true, vertical: false)
+                    tabButtons(iconOnly: true)
                 }
                 Spacer(minLength: 1)
                 Button {
@@ -149,6 +170,9 @@ struct NotchView: View {
                     settings
                 } else {
                     switch model.tab {
+                    case .dashboard:
+                        DashboardPane(music: music, calendar: model.calendar, history: model.clipboard,
+                                      enabledTabs: model.enabledTabs, choose: model.choose)
                     case .music: MusicPane(library: music)
                     case .calendar: CalendarPane(calendar: model.calendar)
                     case .clock: timer
@@ -163,6 +187,31 @@ struct NotchView: View {
         .padding(.top, model.topInset + 7)
         .padding(.horizontal, 17)
         .padding(.bottom, 16)
+    }
+
+    private func tabButtons(iconOnly: Bool) -> some View {
+        HStack(spacing: 4) {
+            ForEach(model.tabs, id: \.self) { feature in
+                Button {
+                    model.showSettings = false
+                    model.choose(feature)
+                } label: {
+                    let selected = model.tab == feature && !model.showSettings
+                    HStack(spacing: 4) {
+                        Image(systemName: feature.symbol)
+                        if !iconOnly { Text(feature.title) }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 9).frame(height: 30)
+                    .foregroundStyle(selected ? .white : .white.opacity(0.56))
+                    .background(selected ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(feature.title)
+                .help(feature.title)
+            }
+        }
     }
 
     private var timer: some View {
@@ -476,94 +525,308 @@ private extension View {
     }
 }
 
-private struct CalendarPane: View {
+private struct DashboardPane: View {
+    @ObservedObject var music: MusicLibrary
     @ObservedObject var calendar: NotchCalendar
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 7)
+    @ObservedObject var history: ClipboardHistory
+    let enabledTabs: Set<NotchFeature>
+    let choose: (NotchFeature) -> Void
+    @State private var copiedItem: UUID?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 7) {
-                HStack {
-                    Text(calendar.month.formatted(.dateTime.month(.wide).year())).font(.headline)
-                    Spacer()
-                    monthButton("chevron.left", "Previous month", -1)
-                    monthButton("chevron.right", "Next month", 1)
-                }
-                LazyVGrid(columns: columns, spacing: 3) {
-                    ForEach(Array(calendar.headings.enumerated()), id: \.offset) { _, day in
-                        Text(day).font(.caption).foregroundStyle(.secondary).frame(height: 16)
-                    }
-                    ForEach(Array(calendar.days.enumerated()), id: \.offset) { _, day in
-                        if let day {
-                            let selected = Calendar.current.isDate(day, inSameDayAs: calendar.selected)
-                            Button {
-                                calendar.selected = day
-                            } label: {
-                                VStack(spacing: 2) {
-                                    Text(day.formatted(.dateTime.day()))
-                                        .font(.system(size: 12, weight: selected ? .semibold : .regular, design: .monospaced))
-                                    Circle().fill(calendar.events(on: day).isEmpty ? .clear : panelTint).frame(width: 3, height: 3)
-                                }
-                                .frame(maxWidth: .infinity).frame(height: 24)
-                                .background(selected ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                                .foregroundStyle(Calendar.current.isDateInToday(day) ? panelTint : .white)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
-                        } else {
-                            Color.clear.frame(height: 24)
-                        }
-                    }
-                }
+        HStack(alignment: .top, spacing: 10) {
+            section(.music) { nowPlaying }
+            section(.calendar) {
+                CalendarMonthGrid(calendar: calendar, compact: true)
+                Divider()
+                CalendarAgenda(calendar: calendar, compact: true)
             }
-            .frame(maxWidth: 275)
+            section(.clipboard) { clipboard }
+        }
+    }
 
-            Rectangle().fill(.white.opacity(0.11)).frame(width: 1)
-            VStack(alignment: .leading, spacing: 9) {
-                Text(calendar.selected.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))).font(.headline)
-                if calendar.canRead {
-                    let events = calendar.selectedEntries
-                    if events.isEmpty {
-                        Text(calendar.loading ? "Loading events…" : "No events").font(.callout).foregroundStyle(.secondary)
-                    } else {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 8) {
-                                ForEach(events) { event in
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(event.title).font(.callout).lineLimit(2)
-                                        Text(event.allDay ? "All day" : event.starts.formatted(date: .omitted, time: .shortened))
-                                            .font(.caption).foregroundStyle(panelTint)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(7).background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
-                                }
-                            }
-                        }
+    private var musicProvider: MusicProvider { music.playingProvider ?? music.provider }
+
+    private func section<Content: View>(_ feature: NotchFeature,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(feature.title, systemImage: feature.symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(panelTint)
+                Spacer(minLength: 0)
+                if enabledTabs.contains(feature) {
+                    Button {
+                        if feature == .music, music.provider != musicProvider { music.select(musicProvider) }
+                        choose(feature)
+                    } label: {
+                        Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).frame(width: 22, height: 22)
                     }
-                } else {
-                    Text(calendar.message ?? "Connect your calendar to show events for this date.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    if calendar.access == .denied || calendar.access == .restricted {
-                        Button("Open Calendar Settings", action: calendar.openSettings)
-                    } else {
-                        Button(calendar.requesting ? "Connecting…" : "Connect Calendar", action: calendar.request)
-                            .disabled(calendar.requesting)
-                        if calendar.message != nil {
-                            Button("Open Calendar Settings", action: calendar.openSettings)
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Open " + feature.title)
+                    .accessibilityLabel("Open " + feature.title)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            content()
         }
         .panelCard()
     }
 
+    private var nowPlaying: some View {
+        let provider = musicProvider
+        let canControl = provider == .youtube || music.connected.contains(provider)
+        return VStack(alignment: .leading, spacing: 9) {
+            Text(provider.title).font(.caption).foregroundStyle(.secondary)
+            if let track = music.tracks[provider] {
+                HStack(alignment: .center, spacing: 9) {
+                    TrackArtwork(track: track, size: 42, radius: 7)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(track.title).font(.callout.weight(.semibold)).lineLimit(2)
+                        if !track.artist.isEmpty {
+                            Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+                .help([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: " • "))
+
+                if track.duration > 0 {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let elapsed = track.position(at: context.date)
+                        VStack(spacing: 4) {
+                            GeometryReader { bar in
+                                Capsule().fill(.white.opacity(0.1))
+                                    .overlay(alignment: .leading) {
+                                        Capsule().fill(panelTint)
+                                            .frame(width: bar.size.width * min(1, max(0, elapsed / track.duration)))
+                                    }
+                            }
+                            .frame(height: 3)
+                            HStack {
+                                Text(playbackTime(elapsed))
+                                Spacer()
+                                Text(playbackTime(track.duration))
+                            }
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Playback progress")
+                        .accessibilityValue("\(playbackTime(elapsed)) of \(playbackTime(track.duration))")
+                    }
+                }
+                if canControl {
+                    HStack(spacing: 12) {
+                        playbackButton(.previous, icon: "backward.fill", label: "Previous track", provider: provider)
+                        let command: MusicCommand = provider == .apple ? (track.playing ? .pause : .play) : .toggle
+                        playbackButton(command, icon: track.playing ? "pause.fill" : "play.fill",
+                                       label: track.playing ? "Pause" : "Play", provider: provider)
+                        playbackButton(.next, icon: "forward.fill", label: "Next track", provider: provider)
+                    }
+                }
+            } else {
+                description(music.loading.contains(provider) ? "Reading playback…" : "No track playing")
+            }
+
+            if let error = music.errors[provider] {
+                description(error)
+            } else if !canControl {
+                Button("Connect") { music.enable(provider) }
+            } else if music.tracks[provider] == nil, provider == .apple {
+                Button("Play") { music.run(.play, provider: provider, userInitiated: true) }
+                    .disabled(music.controlling.contains(provider))
+            }
+            if let track = music.tracks[provider] {
+                Divider()
+                Text("Lyrics").font(.caption.weight(.semibold)).foregroundStyle(panelTint)
+                TrackLyrics(library: music, track: track, compact: true).id(track.identity)
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private func playbackTime(_ duration: Double) -> String {
+        let seconds = max(0, Int(duration))
+        return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
+    }
+
+    private func playbackButton(_ command: MusicCommand, icon: String, label: String,
+                                provider: MusicProvider) -> some View {
+        Button {
+            music.run(command, provider: provider, userInitiated: true)
+        } label: {
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).frame(width: 26, height: 26)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .disabled(music.controlling.contains(provider))
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
+    private var clipboard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !history.enabled {
+                Button("Enable Clipboard History") { history.setEnabled(true) }
+                    .controlSize(.small)
+            }
+            if let error = history.error { description(error) }
+            if history.items.isEmpty, history.enabled {
+                description("Copy text, a link, or a screenshot.")
+            }
+            ForEach(history.items.prefix(4)) { item in
+                Button {
+                    history.copy(item)
+                    copiedItem = item.id
+                } label: {
+                    HStack(spacing: 6) {
+                        if let thumbnail = history.thumbnail(item) {
+                            Image(nsImage: thumbnail).resizable().scaledToFit().frame(width: 17, height: 15)
+                        } else {
+                            let icon = item.kind == .link ? "link" : item.kind == .image ? "photo" : "text.alignleft"
+                            Image(systemName: icon).frame(width: 17)
+                        }
+                        Text(item.text ?? "Screenshot").lineLimit(1)
+                        Spacer(minLength: 0)
+                        if copiedItem == item.id { Image(systemName: "checkmark").foregroundStyle(doneTint) }
+                    }
+                    .font(.caption).padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help(copiedItem == item.id ? "Copied" : "Copy to clipboard")
+            }
+        }
+    }
+
+    private func description(_ message: String) -> some View {
+        Text(message).font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+private struct CalendarPane: View {
+    @ObservedObject var calendar: NotchCalendar
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            CalendarMonthGrid(calendar: calendar).frame(maxWidth: 275)
+            Rectangle().fill(.white.opacity(0.11)).frame(width: 1)
+            CalendarAgenda(calendar: calendar)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .panelCard()
+    }
+}
+
+private struct CalendarMonthGrid: View {
+    @ObservedObject var calendar: NotchCalendar
+    var compact = false
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 3), count: 7)
+    private var dayHeight: CGFloat { compact ? 19 : 24 }
+
+    var body: some View {
+        VStack(spacing: compact ? 4 : 7) {
+            HStack(spacing: 4) {
+                Text(calendar.month.formatted(.dateTime.month(compact ? .abbreviated : .wide).year()))
+                    .font(compact ? .caption.weight(.semibold) : .headline)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                monthButton("chevron.left", "Previous month", -1)
+                monthButton("chevron.right", "Next month", 1)
+            }
+            LazyVGrid(columns: columns, spacing: compact ? 2 : 3) {
+                ForEach(Array(calendar.headings.enumerated()), id: \.offset) { _, day in
+                    Text(day).font(.caption2).foregroundStyle(.secondary)
+                        .frame(height: compact ? 13 : 16)
+                        .accessibilityHidden(true)
+                }
+                ForEach(Array(calendar.days.enumerated()), id: \.offset) { _, day in
+                    if let day {
+                        let selected = Calendar.current.isDate(day, inSameDayAs: calendar.selected)
+                        let today = Calendar.current.isDateInToday(day)
+                        let hasEvents = !calendar.events(on: day).isEmpty
+                        Button {
+                            calendar.selected = day
+                        } label: {
+                            VStack(spacing: 1) {
+                                Text(day.formatted(.dateTime.day()))
+                                    .font(.system(size: compact ? 11 : 12, weight: selected ? .semibold : .regular,
+                                                  design: .monospaced))
+                                Circle().fill(hasEvents ? panelTint : .clear).frame(width: 3, height: 3)
+                            }
+                            .frame(maxWidth: .infinity).frame(height: dayHeight)
+                            .background(selected ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                            .foregroundStyle(today ? panelTint : .white)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    } else {
+                        Color.clear.frame(height: dayHeight).accessibilityHidden(true)
+                    }
+                }
+            }
+        }
+    }
+
     private func monthButton(_ symbol: String, _ label: String, _ offset: Int) -> some View {
         Button { calendar.changeMonth(offset) } label: {
-            Image(systemName: symbol).font(.caption.weight(.semibold)).frame(width: 17, height: 21)
+            Image(systemName: symbol).font(.caption.weight(.semibold)).frame(width: 20, height: 20)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityLabel(label).help(label)
+    }
+}
+
+private struct CalendarAgenda: View {
+    @ObservedObject var calendar: NotchCalendar
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 5 : 9) {
+            Text(calendar.selected.formatted(.dateTime.weekday(compact ? .abbreviated : .wide).day().month(.abbreviated)))
+                .font(compact ? .caption.weight(.semibold) : .headline)
+                .foregroundStyle(compact ? .secondary : .primary)
+                .accessibilityAddTraits(.isHeader)
+            if calendar.canRead {
+                if calendar.selectedEntries.isEmpty {
+                    Text(calendar.loading ? "Loading events…" : "No events")
+                        .font(compact ? .caption : .callout).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: compact ? 5 : 8) {
+                            ForEach(calendar.selectedEntries) { event in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(event.title).font(compact ? .caption : .callout).lineLimit(2)
+                                    Text(event.allDay ? "All day" : event.starts.formatted(date: .omitted, time: .shortened))
+                                        .font(compact ? .caption2 : .caption).foregroundStyle(panelTint)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(compact ? 6 : 7)
+                                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+                            }
+                        }
+                    }
+                }
+            } else {
+                if let message = calendar.message {
+                    Text(message).font(compact ? .caption : .callout).foregroundStyle(.secondary)
+                }
+                if calendar.access == .denied || calendar.access == .restricted {
+                    Button("Open Calendar Settings", action: calendar.openSettings)
+                } else {
+                    Button(calendar.requesting ? "Connecting…" : "Connect Calendar", action: calendar.request)
+                        .disabled(calendar.requesting)
+                    if calendar.message != nil {
+                        Button("Open Calendar Settings", action: calendar.openSettings)
+                    }
+                }
+            }
+        }
+        .controlSize(compact ? .small : .regular)
     }
 }
 
@@ -682,6 +945,7 @@ private struct TrackArtwork: View {
                 Image(nsImage: image).resizable().scaledToFill()
             } else if let url = track.imageURL, url.scheme == "https" {
                 AsyncImage(url: url) { image in image.resizable().scaledToFill() } placeholder: { placeholder }
+                    .id(url)
             } else {
                 placeholder
             }
@@ -701,6 +965,7 @@ private struct TrackArtwork: View {
 
 private struct MusicPane: View {
     @ObservedObject var library: MusicLibrary
+    @State private var lyricsOpen = false
 
     private var canControl: Bool { library.provider == .youtube || library.connected.contains(library.provider) }
 
@@ -734,15 +999,14 @@ private struct MusicPane: View {
                     } else {
                         Button("Connect Apple Music") { library.enable(.apple) }
                     }
-                    Button(library.lyricsOpen ? "Hide lyrics" : "Lyrics") {
-                        if library.lyricsOpen { library.closeLyrics() } else { library.openLyrics() }
-                    }
+                    Button(lyricsOpen ? "Hide lyrics" : "Lyrics") { lyricsOpen.toggle() }
                 }
                 if let error = library.errors[library.provider] {
                     Text(error).font(.caption).foregroundStyle(.secondary)
                 }
-                if library.lyricsOpen { lyrics(track) }
-                else if track.duration > 0 {
+                if lyricsOpen {
+                    TrackLyrics(library: library, track: track).id(track.identity)
+                } else if track.duration > 0 {
                     if track.playing {
                         TimelineView(.periodic(from: .now, by: 1)) { progress(track, date: $0.date) }
                     } else { progress(track, date: .now) }
@@ -766,6 +1030,7 @@ private struct MusicPane: View {
             }
         }
         .panelCard()
+        .onChange(of: library.provider) { _, _ in lyricsOpen = false }
     }
 
     private var emptyDescription: String {
@@ -788,44 +1053,70 @@ private struct MusicPane: View {
         .disabled(library.controlling.contains(library.provider))
     }
 
-    @ViewBuilder
-    private func lyrics(_ track: Track) -> some View {
-        if let lyrics = library.lyrics {
-            if !lyrics.rows.isEmpty, track.playing {
-                TimelineView(.periodic(from: .now, by: 0.35)) { context in
-                    lyricsRows(lyrics.rows, current: track.position(at: context.date))
+}
+
+private struct TrackLyrics: View {
+    let library: MusicLibrary
+    let track: Track
+    var compact = false
+    @State private var lyrics: Lyrics?
+    @State private var message = "Finding lyrics…"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if let lyrics {
+                if lyrics.rows.isEmpty {
+                    ScrollView {
+                        Text(lyrics.plain).font(compact ? .caption : .callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else if track.playing {
+                    TimelineView(.periodic(from: .now, by: 0.35)) { context in
+                        lyricsRows(lyrics.rows, current: track.position(at: context.date))
+                    }
+                } else {
+                    lyricsRows(lyrics.rows, current: track.position)
                 }
-            } else if !lyrics.rows.isEmpty {
-                lyricsRows(lyrics.rows, current: track.position)
             } else {
-                ScrollView { Text(lyrics.plain).font(.callout).frame(maxWidth: .infinity, alignment: .leading) }
+                Text(message).font(compact ? .caption : .callout).foregroundStyle(.secondary)
+                if !compact, library.provider == .apple {
+                    Button("Open in Music") { library.openPlayer(.apple) }
+                }
             }
-        } else {
-            Text(library.lyricsMessage ?? "").font(.callout).foregroundStyle(.secondary)
-            if library.provider == .apple {
-                Button("Open in Music") { library.openPlayer(.apple) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task {
+            do {
+                let result = try await library.lyrics(for: track)
+                try Task.checkCancellation()
+                lyrics = result
+                message = "Lyrics unavailable for this track."
+            } catch {
+                if !Task.isCancelled { message = "Could not load lyrics." }
             }
         }
     }
 
     private func lyricsRows(_ rows: [Lyrics.Line], current: Double) -> some View {
         let currentID = rows.last(where: { $0.seconds <= current })?.id
+        let font: Font = compact ? .caption : .callout
         return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 5) {
                     ForEach(rows) { row in
-                        Text(row.text).font(.callout.weight(row.id == currentID ? .semibold : .regular))
-                            .foregroundStyle(row.id == currentID ? panelTint : .secondary).id(row.id)
+                        let active = row.id == currentID
+                        Text(row.text).font(font.weight(active ? .semibold : .regular))
+                            .foregroundStyle(active ? panelTint : .secondary).id(row.id)
                     }
                 }
             }
             .onChange(of: currentID, initial: true) { _, id in
-                if let id { withAnimation(.easeInOut(duration: 0.25)) { reader.scrollTo(id, anchor: .center) } }
+                if let id { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { reader.scrollTo(id, anchor: .center) } }
             }
         }
     }
 }
-
 
 private struct FileDragHandle: NSViewRepresentable {
     let url: URL

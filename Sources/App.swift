@@ -89,7 +89,9 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         model.loginItem.refresh()
-        if model.expanded, !model.showSettings, model.tab == .calendar { model.calendar.update() }
+        if model.expanded, !model.showSettings, [.calendar, .dashboard].contains(model.tab) {
+            model.calendar.update()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -308,8 +310,9 @@ final class NotchPanel: NSPanel {
         let menuHeight = screen.frame.maxY - screen.visibleFrame.maxY
         let height = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : max(24, menuHeight)
         let centerWidth = physicalWidth > 0 ? physicalWidth + 12 : 112
-        let expandedSize = NSSize(width: min(596, screen.frame.width - 32),
-                                  height: min(height + 318, screen.visibleFrame.height * 0.64))
+        let contentHeight: CGFloat = model.tab == .dashboard && !model.showSettings ? 362 : 318
+        let expandedSize = NSSize(width: min(704, screen.frame.width - 32),
+                                  height: min(height + contentHeight, screen.visibleFrame.height * 0.64))
         if model.topInset != height { model.topInset = height }
         if model.notchWidth != centerWidth { model.notchWidth = centerWidth }
         if model.expandedSize != expandedSize { model.expandedSize = expandedSize }

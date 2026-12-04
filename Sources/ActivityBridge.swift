@@ -44,6 +44,7 @@ struct HookEvent: Codable {
     let phase: AIPhase
     let session: String
     let sentAt: Date
+    var turnID: String? = nil
 }
 
 enum ActivityBridge {

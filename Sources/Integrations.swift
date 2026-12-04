@@ -3,10 +3,11 @@ import AppKit
 import Combine
 
 enum NotchFeature: String, CaseIterable {
-    case music, calendar, clock, ai, clipboard, files
+    case dashboard, music, calendar, clock, ai, clipboard, files
 
     var title: String {
         switch self {
+        case .dashboard: "Dashboard"
         case .music: "Music"
         case .calendar: "Calendar"
         case .clock: "Timer"
@@ -18,6 +19,7 @@ enum NotchFeature: String, CaseIterable {
 
     var symbol: String {
         switch self {
+        case .dashboard: "rectangle.split.3x1"
         case .music: "music.note"
         case .calendar: "calendar"
         case .clock: "timer"
@@ -57,6 +59,7 @@ struct AIActivity: Identifiable {
     let provider: AIProvider
     let phase: AIPhase
     let sentAt: Date
+    let turnID: String?
 }
 
 struct CompactNotchLayout {
@@ -82,7 +85,7 @@ final class NotchModel: NSObject, ObservableObject {
     }
     @Published var topInset: CGFloat = 0
     @Published var notchWidth: CGFloat = 0
-    @Published var expandedSize = CGSize(width: 596, height: 350)
+    @Published var expandedSize = CGSize(width: 704, height: 350)
     @Published var draggingFiles = false
     @Published var iconsOnLeft = UserDefaults.standard.object(forKey: "iconsOnLeft") as? Bool ?? true {
         didSet {
@@ -97,8 +100,7 @@ final class NotchModel: NSObject, ObservableObject {
         }
     }
     @Published var tabOrder = NotchModel.savedTabOrder()
-    @Published var enabledTabs = Set((UserDefaults.standard.stringArray(forKey: "enabledTabs")
-        ?? NotchFeature.allCases.map(\.rawValue)).compactMap(NotchFeature.init(rawValue:)))
+    @Published var enabledTabs = NotchModel.savedEnabledTabs()
     @Published private(set) var clock: ClockReading?
     @Published var timerDuration = "5:00"
     @Published private(set) var clockStarting = false
@@ -111,7 +113,7 @@ final class NotchModel: NSObject, ObservableObject {
     @Published private(set) var chatGPTConnection = DesktopAI.Connection.appClosed
     @Published private(set) var activities: [AIActivity] = []
     @Published var aiSection = AISection.activity
-    @Published private(set) var completion: AIProvider?
+    @Published private var completedActivity: AIActivity?
     @Published private(set) var hookMessage: String?
     @Published private var chosenTab: NotchFeature?
     @Published private var compactChoice: NotchFeature?
@@ -131,6 +133,7 @@ final class NotchModel: NSObject, ObservableObject {
     private var clockRequest: (id: UUID, endsAt: Date, previous: ClockReading?)?
     private var clockRequestTimeout: Task<Void, Never>?
     private var completionExpiry: Task<Void, Never>?
+    private var desktopCodexSessions: Set<String> = []
 
     override init() {
         super.init()
@@ -145,9 +148,8 @@ final class NotchModel: NSObject, ObservableObject {
             connectionChanged: { [weak self] status in Task { @MainActor in self?.chatGPTConnection = status } }
         )
         codexDesktop = CodexDesktopMonitor { [weak self] events in
-            Task { @MainActor in
-                for event in events { self?.receiveActivity(event) }
-            }
+            guard let self else { return }
+            for event in events { receiveActivity(event, fromCodexDesktop: true) }
         }
         inbox = ActivityInbox { [weak self] event in self?.receiveActivity(event) }
         inbox?.start()
@@ -169,10 +171,27 @@ final class NotchModel: NSObject, ObservableObject {
     private static func savedTabOrder() -> [NotchFeature] {
         let preference = UserDefaults.standard.stringArray(forKey: "tabOrder") ?? []
         var result: [NotchFeature] = []
-        for item in preference.compactMap(NotchFeature.init(rawValue:)) + NotchFeature.allCases {
-            if !result.contains(item) { result.append(item) }
+        let saved = preference.compactMap(NotchFeature.init(rawValue:))
+        let current = saved.contains(.dashboard) ? saved : [.dashboard] + saved
+        for item in current + NotchFeature.allCases where !result.contains(item) {
+            result.append(item)
         }
         return result
+    }
+
+    private static func savedEnabledTabs() -> Set<NotchFeature> {
+        let defaults = UserDefaults.standard
+        let stored = defaults.stringArray(forKey: "enabledTabs") ?? NotchFeature.allCases.map(\.rawValue)
+        var enabled = Set(stored.compactMap(NotchFeature.init(rawValue:)))
+        if defaults.stringArray(forKey: "tabOrder")?.contains(NotchFeature.dashboard.rawValue) != true {
+            enabled.insert(.dashboard)
+        }
+        return enabled
+    }
+
+    private func saveTabs() {
+        UserDefaults.standard.set(tabOrder.map(\.rawValue), forKey: "tabOrder")
+        UserDefaults.standard.set(enabledTabs.map(\.rawValue).sorted(), forKey: "enabledTabs")
     }
 
     var tabs: [NotchFeature] { tabOrder.filter { enabledTabs.contains($0) } }
@@ -190,12 +209,21 @@ final class NotchModel: NSObject, ObservableObject {
         return activeFeatures.first ?? (completion != nil && enabledTabs.contains(.ai) ? .ai : nil)
     }
 
+    var completion: AIProvider? { completedActivity?.provider }
+
+    var codexStatus: AIPhase? {
+        guard enabledTabs.contains(.ai) else { return nil }
+        if completion == .codex { return .completed }
+        return activities.contains { $0.provider == .codex && $0.phase == .running } ? .running : nil
+    }
+
     var alternateActivities: [NotchFeature] {
         let current = expanded ? (showSettings ? nil : tab) : compactPrimary
         var alternates = activeFeatures.filter { $0 != current }
         if completion != nil, enabledTabs.contains(.ai), current != .ai, !alternates.contains(.ai) {
             alternates.append(.ai)
         }
+        if codexStatus != nil { alternates.removeAll { $0 == .ai } }
         return alternates
     }
 
@@ -203,7 +231,9 @@ final class NotchModel: NSObject, ObservableObject {
         CompactNotchLayout(notchWidth: notchWidth, primary: compactPrimary, iconsOnLeft: iconsOnLeft)
     }
 
-    var tab: NotchFeature { chosenTab ?? compactPrimary ?? tabs.first ?? .music }
+    var tab: NotchFeature {
+        chosenTab ?? (enabledTabs.contains(.dashboard) ? .dashboard : nil) ?? compactPrimary ?? tabs.first ?? .music
+    }
 
     func expand(pinned: Bool = false) {
         if pinned { self.pinned = true }
@@ -220,7 +250,6 @@ final class NotchModel: NSObject, ObservableObject {
         expanded = false
         showSettings = false
         chosenTab = nil
-        music.closeLyrics()
         geometryChanged?()
     }
 
@@ -233,6 +262,13 @@ final class NotchModel: NSObject, ObservableObject {
         if activeFeatures.contains(feature) { compactChoice = feature }
         if expanded, changed { activateTab() }
         geometryChanged?()
+    }
+
+    func openCodexActivity() {
+        aiSection = .activity
+        showSettings = false
+        choose(.ai)
+        expand()
     }
 
     func chooseAlternate(_ feature: NotchFeature) {
@@ -257,14 +293,14 @@ final class NotchModel: NSObject, ObservableObject {
             if chosenTab == feature { chosenTab = nil }
             if compactChoice == feature { compactChoice = nil }
         }
-        UserDefaults.standard.set(enabledTabs.map(\.rawValue).sorted(), forKey: "enabledTabs")
+        saveTabs()
         geometryChanged?()
     }
 
     func moveTab(_ feature: NotchFeature, _ amount: Int) {
         guard let start = tabOrder.firstIndex(of: feature), tabOrder.indices.contains(start + amount) else { return }
         tabOrder.swapAt(start, start + amount)
-        UserDefaults.standard.set(tabOrder.map(\.rawValue), forKey: "tabOrder")
+        saveTabs()
     }
 
     func refresh() {
@@ -433,15 +469,18 @@ final class NotchModel: NSObject, ObservableObject {
 
     func clearActivityMarks() {
         activities.removeAll { $0.phase != .running }
-        completion = nil
+        completedActivity = nil
         completionExpiry?.cancel()
         geometryChanged?()
     }
 
     private func activateTab() {
         let currentTab = showSettings ? nil : tab
-        if currentTab == .music { music.refresh() } else { music.closeLyrics() }
         switch currentTab {
+        case .dashboard:
+            music.refresh()
+            calendar.update()
+        case .music: music.refresh()
         case .calendar: calendar.update()
         case .clock where accessibilityGranted: Task { await clockProbe?.refresh() }
         case .ai: Task { await desktopAI?.refresh() }
@@ -449,33 +488,56 @@ final class NotchModel: NSObject, ObservableObject {
         }
     }
 
-    private func receiveActivity(_ event: HookEvent) {
+    private func receiveActivity(_ event: HookEvent, fromCodexDesktop: Bool = false) {
         if event.provider == .chatgpt, event.session.hasPrefix("desktop-"), !chatGPTEnabled { return }
         let id = event.provider.rawValue + ":" + event.session
         let previous = activities.first(where: { $0.id == id })
-        if let previous, event.sentAt < previous.sentAt { return }
-        if previous?.phase == event.phase { return }
-        if event.phase != .running, previous?.phase != .running { return }
+        let samePhase = previous?.phase == event.phase
+        let changedTurn = event.turnID != nil && previous?.turnID != nil && event.turnID != previous?.turnID
+        let newCodexTurn = fromCodexDesktop && event.turnID != nil && event.turnID != previous?.turnID
+        let confirmsHook = samePhase && newCodexTurn && previous?.turnID == nil
+            && abs(event.sentAt.timeIntervalSince(previous?.sentAt ?? event.sentAt)) < 3
+        if let previous, event.sentAt < previous.sentAt, !confirmsHook { return }
+        if samePhase, !newCodexTurn { return }
+        if event.phase != .running {
+            // A resumed chat can deliver its terminal event before Sela has seen the start.
+            let confirmedTerminal = fromCodexDesktop && (event.phase == .completed || event.phase == .cancelled)
+            if previous?.phase != .running, !confirmedTerminal { return }
+            if previous?.phase == .running, changedTurn { return }
+        }
         let isDesktop = event.session.hasPrefix("desktop-")
         if event.provider == .cursor, event.phase == .running {
             if isDesktop, activities.contains(where: { $0.provider == .cursor && $0.phase == .running && !$0.id.contains(":desktop-") }) { return }
             if !isDesktop { activities.removeAll { $0.provider == .cursor && $0.phase == .running && $0.id.contains(":desktop-") } }
         }
+        if fromCodexDesktop {
+            if event.phase == .running { desktopCodexSessions.insert(event.session) }
+            else { desktopCodexSessions.remove(event.session) }
+        }
+        let activity = AIActivity(id: id, provider: event.provider, phase: event.phase,
+                                  sentAt: max(event.sentAt, previous?.sentAt ?? event.sentAt), turnID: event.turnID)
         activities.removeAll { $0.id == id }
-        activities.insert(AIActivity(id: id, provider: event.provider, phase: event.phase, sentAt: event.sentAt), at: 0)
+        activities.insert(activity, at: 0)
         if activities.count > 20 { activities.removeLast(activities.count - 20) }
-        if event.phase == .completed { showCompletion(event.provider) }
+        if event.provider == .codex, event.phase == .running, completedActivity?.id == id {
+            completionExpiry?.cancel()
+            completedActivity = nil
+        }
+        if event.phase == .completed, !confirmsHook, Date.now.timeIntervalSince(event.sentAt) < 30 {
+            showCompletion(activity)
+        }
         releaseCompactChoiceIfFinished()
         geometryChanged?()
     }
 
-    private func showCompletion(_ provider: AIProvider) {
-        completion = provider
+    private func showCompletion(_ activity: AIActivity) {
+        completedActivity = activity
         completionExpiry?.cancel()
+        let duration: Duration = activity.provider == .codex ? .seconds(8) : .seconds(4.5)
         completionExpiry = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(4.5)) } catch { return }
+            do { try await Task.sleep(for: duration) } catch { return }
             guard let self else { return }
-            completion = nil
+            completedActivity = nil
             geometryChanged?()
         }
     }
@@ -509,11 +571,18 @@ final class NotchModel: NSObject, ObservableObject {
         if let compactChoice, !activeFeatures.contains(compactChoice) { self.compactChoice = nil }
     }
 
-    func stopCodexMonitoring() { codexDesktop?.stop() }
+    func stopCodexMonitoring() {
+        codexDesktop?.stop()
+        let sessions = desktopCodexSessions
+        desktopCodexSessions.removeAll()
+        for session in sessions {
+            receiveActivity(HookEvent(provider: .codex, phase: .unknown, session: session, sentAt: .now))
+        }
+    }
 
     private func updateCodexMonitoring() {
         if NSWorkspace.shared.runningApplications.contains(where: {
-            DesktopAI.chatGPTBundleIDs.contains($0.bundleIdentifier ?? "")
+            !$0.isTerminated && DesktopAI.chatGPTBundleIDs.contains($0.bundleIdentifier ?? "")
         }) {
             codexDesktop?.start()
         } else {
