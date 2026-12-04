@@ -747,7 +747,8 @@ struct Lyrics: Sendable {
         url.queryItems = [URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: track.artist)]
         guard let endpoint = url.url else { return nil }
         var request = URLRequest(url: endpoint, timeoutInterval: 12)
-        request.setValue("Sela/0.3.7 (https://github.com/Widyasa/Sela)", forHTTPHeaderField: "User-Agent")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+        request.setValue("Sela/\(version) (https://github.com/Widyasa/Sela)", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             if http.statusCode == 404 { return nil }
