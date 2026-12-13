@@ -161,6 +161,80 @@ private enum NotchStorage {
 }
 
 @MainActor
+final class LocalTodos: ObservableObject {
+    struct Item: Identifiable, Codable {
+        let id: UUID
+        var title: String
+        var due: Date?
+        var done = false
+
+        var isToday: Bool {
+            guard let due else { return true }
+            let today = Calendar.current
+            return today.startOfDay(for: due) <= today.startOfDay(for: .now)
+        }
+    }
+
+    @Published private(set) var items: [Item] = []
+    @Published private(set) var error: String?
+    private var loaded = false
+    private let url = NotchStorage.directory.appending(path: "Todos/items.json")
+
+    var preview: [Item] { Array(items.lazy.filter { $0.isToday && !$0.done }.prefix(3)) }
+
+    func load() {
+        guard !loaded else { return }
+        do {
+            items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            items = []
+        } catch {
+            self.error = "Couldn’t read your tasks."
+            return
+        }
+        loaded = true
+        error = nil
+    }
+
+    func save(id: UUID?, title: String, due: Date?) -> Bool {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return false }
+        var updated = items
+        if let id {
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+            updated[index].title = title
+            updated[index].due = due
+        } else {
+            updated.insert(Item(id: UUID(), title: title, due: due), at: 0)
+        }
+        return persist(updated)
+    }
+
+    func toggle(_ id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        var updated = items
+        updated[index].done.toggle()
+        _ = persist(updated)
+    }
+
+    func remove(_ id: UUID) { _ = persist(items.filter { $0.id != id }) }
+
+    private func persist(_ updated: [Item]) -> Bool {
+        guard loaded else { return false }
+        do {
+            _ = try NotchStorage.folder("Todos")
+            try JSONEncoder().encode(updated).write(to: url, options: .atomic)
+            items = updated
+            error = nil
+            return true
+        } catch {
+            self.error = "Couldn’t save your tasks."
+            return false
+        }
+    }
+}
+
+@MainActor
 final class LocalNotes: ObservableObject {
     struct Note: Identifiable, Codable {
         let id: UUID

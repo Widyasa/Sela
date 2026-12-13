@@ -33,6 +33,8 @@ struct Track: Codable, Equatable, Sendable {
     let duration: Double
     let captured: Date
     var appleID: String? = nil
+    var spotifyURI: String? = nil
+    var favorited: Bool? = nil
 
     var identity: String { [title, artist, album].joined(separator: "|") }
 
@@ -90,7 +92,7 @@ enum MusicCommand: String, Codable, Sendable {
             with timeout of 5 seconds
                 \(verb)
                 set playbackState to player state
-                if playbackState is stopped then return {false, "", "", "", 0, 0, ""}
+                if playbackState is stopped then return {false, "", "", "", 0, 0, "", ""}
                 set songTrack to current track
                 set songTitle to name of songTrack
                 set songArtist to ""
@@ -98,6 +100,7 @@ enum MusicCommand: String, Codable, Sendable {
                 set elapsedSeconds to 0
                 set totalSeconds to 0
                 set coverValue to ""
+                set songURI to ""
                 try
                     set songArtist to artist of songTrack
                 end try
@@ -113,7 +116,10 @@ enum MusicCommand: String, Codable, Sendable {
                 try
                     set coverValue to artwork url of songTrack
                 end try
-                return {(playbackState is playing), songTitle, songArtist, songAlbum, elapsedSeconds, totalSeconds, coverValue}
+                try
+                    set songURI to id of songTrack
+                end try
+                return {(playbackState is playing), songTitle, songArtist, songAlbum, elapsedSeconds, totalSeconds, coverValue, songURI}
             end timeout
         end tell
         """)
@@ -134,7 +140,8 @@ enum MusicCommand: String, Codable, Sendable {
             artwork: nil,
             imageURL: cover?.stringValue.flatMap { URL(string: $0) },
             playing: response.atIndex(1)?.booleanValue ?? false,
-            position: response.atIndex(5)?.doubleValue ?? 0, duration: response.atIndex(6)?.doubleValue ?? 0, captured: .now
+            position: response.atIndex(5)?.doubleValue ?? 0, duration: response.atIndex(6)?.doubleValue ?? 0, captured: .now,
+            spotifyURI: Track.spotifyURI(from: response.atIndex(8)?.stringValue)
         )))
     }
 
@@ -171,7 +178,7 @@ enum MusicCommand: String, Codable, Sendable {
             return .success(Reading(track: Track(title: song.title, artist: song.artist, album: song.album,
                                                  artwork: image, imageURL: sameTrack ? previousTrack?.imageURL : nil,
                                                  playing: playing, position: max(0, position), duration: song.duration,
-                                                 captured: .now, appleID: song.appleID), muted: muted))
+                                                 captured: .now, appleID: song.appleID, favorited: latestSong.favorited), muted: muted))
         } catch {
             let code = (error as NSError).code
             if code == -1728 { return .success(Reading(track: nil)) }
@@ -189,7 +196,32 @@ enum MusicCommand: String, Codable, Sendable {
         return Track(title: title, artist: properties.forKeyword(fourCC("pArt"))?.stringValue ?? "",
                      album: properties.forKeyword(fourCC("pAlb"))?.stringValue ?? "", artwork: nil, imageURL: nil,
                      playing: false, position: 0, duration: max(0, properties.forKeyword(fourCC("pDur"))?.doubleValue ?? 0),
-                     captured: .now, appleID: id.flatMap { $0.isEmpty ? nil : $0 })
+                     captured: .now, appleID: id.flatMap { $0.isEmpty ? nil : $0 },
+                     favorited: properties.forKeyword(fourCC("pLov"))?.booleanValue)
+    }
+
+    func toggleAppleFavorite(expected track: Track, processID: pid_t) -> Result<Bool, Failure> {
+        let target = NSAppleEventDescriptor(processIdentifier: processID)
+        do {
+            guard let current = try musicProperty("pTrk", target: target),
+                  let song = try musicTrack(current, target: target), song.matchesAppleTrack(track),
+                  let previous = try musicProperty("pLov", of: current, target: target)?.booleanValue,
+                  let property = objectSpecifier(want: "prop", form: "prop",
+                                                 key: NSAppleEventDescriptor(typeCode: fourCC("pLov")), of: current) else {
+                return .failure(Failure(message: "The track changed or Apple Music did not expose its favorite state."))
+            }
+            _ = try sendEvent("core", "setd", target: target, directObject: property,
+                              data: NSAppleEventDescriptor(boolean: !previous))
+            guard let confirmed = try musicProperty("pLov", of: current, target: target)?.booleanValue,
+                  confirmed != previous else {
+                return .failure(Failure(message: "Apple Music did not confirm the favorite change."))
+            }
+            return .success(confirmed)
+        } catch {
+            return .failure(Failure(message: (error as NSError).code == -1743
+                ? "Allow Apple Music in System Settings → Privacy & Security → Automation."
+                : "Apple Music couldn’t update the favorite for this track."))
+        }
     }
 
     private func musicProperty(_ name: String, of container: NSAppleEventDescriptor? = nil,
@@ -212,10 +244,12 @@ enum MusicCommand: String, Codable, Sendable {
     }
 
     private func sendEvent(_ eventClass: String, _ eventID: String, target: NSAppleEventDescriptor,
-                           directObject: NSAppleEventDescriptor? = nil) throws -> NSAppleEventDescriptor? {
+                           directObject: NSAppleEventDescriptor? = nil,
+                           data: NSAppleEventDescriptor? = nil) throws -> NSAppleEventDescriptor? {
         let event = NSAppleEventDescriptor(eventClass: fourCC(eventClass), eventID: fourCC(eventID),
                                            targetDescriptor: target, returnID: -1, transactionID: 0)
         if let directObject { event.setParam(directObject, forKeyword: fourCC("----")) }
+        if let data { event.setParam(data, forKeyword: fourCC("data")) }
         let reply = try event.sendEvent(options: .waitForReply, timeout: 3)
         if let code = reply.paramDescriptor(forKeyword: fourCC("errn"))?.int32Value, code != 0 {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(code))
@@ -251,6 +285,9 @@ final class MusicLibrary: NSObject, ObservableObject {
     @Published private(set) var errors: [MusicProvider: String] = [:]
     @Published private(set) var loading: Set<MusicProvider> = []
     @Published private(set) var controlling: Set<MusicProvider> = []
+    @Published private(set) var changingFavorite = false
+    @Published private(set) var favoriteError: String?
+    lazy var spotifyLikes = SpotifyLikes()
     var changed: (() -> Void)?
     private var pendingRefresh: Set<MusicProvider> = []
     private var pendingControl: [MusicProvider: MusicCommand] = [:]
@@ -295,8 +332,34 @@ final class MusicLibrary: NSObject, ObservableObject {
 
     func select(_ provider: MusicProvider) {
         self.provider = provider
+        favoriteError = nil
         manualProvider = true
         if connected.contains(provider) { run(.read, provider: provider) }
+    }
+
+    func toggleAppleFavorite(_ track: Track) {
+        guard connected.contains(.apple), !changingFavorite,
+              let player = NSRunningApplication.runningApplications(withBundleIdentifier: MusicProvider.apple.bundleID).first else { return }
+        changingFavorite = true
+        favoriteError = nil
+        let pid = player.processIdentifier
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                MusicCommand.read.toggleAppleFavorite(expected: track, processID: pid)
+            }.value
+            guard let self else { return }
+            changingFavorite = false
+            guard var current = tracks[.apple], current.matchesAppleTrack(track) else { return }
+            switch result {
+            case .success(let favorite):
+                playbackRevision[.apple, default: 0] &+= 1
+                current.favorited = favorite
+                tracks[.apple] = current
+                run(.read, provider: .apple, userInitiated: true)
+            case .failure(let error):
+                favoriteError = error.message
+            }
+        }
     }
 
     func enable(_ provider: MusicProvider) {
@@ -555,6 +618,16 @@ final class MusicLibrary: NSObject, ObservableObject {
 }
 
 extension Track {
+    static func spotifyURI(from value: String?) -> String? {
+        guard let value else { return nil }
+        let prefix = "spotify:track:"
+        let id = value.hasPrefix(prefix) ? String(value.dropFirst(prefix.count)) : value
+        guard id.utf8.count == 22, id.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+        }) else { return nil }
+        return prefix + id
+    }
+
     func matchesAppleTrack(_ other: Track?, allowMissingID: Bool = false) -> Bool {
         guard let other, title == other.title, artist == other.artist, album == other.album else { return false }
         if appleID != other.appleID, !allowMissingID || (appleID != nil && other.appleID != nil) { return false }
@@ -568,16 +641,19 @@ extension Track {
         let artist = fields["Artist"] as? String ?? (sameTitle ? previous?.artist ?? "" : "")
         let album = fields["Album"] as? String ?? (sameTitle ? previous?.album ?? "" : "")
         let id = (fields["PersistentID"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let spotifyURI = spotifyURI(from: fields["Track ID"] as? String)
         let duration = (fields["Total Time"] as? NSNumber).map { $0.doubleValue / 1000 }
         let now = Date.now
         let incoming = Track(title: title, artist: artist, album: album, artwork: nil, imageURL: nil,
-                             playing: playing, position: 0, duration: duration ?? 0, captured: now, appleID: apple ? id : nil)
+                             playing: playing, position: 0, duration: duration ?? 0, captured: now, appleID: apple ? id : nil,
+                             spotifyURI: apple ? nil : spotifyURI)
         guard let previous else { return incoming }
         let sameTrack = apple ? incoming.matchesAppleTrack(previous, allowMissingID: true) : incoming.identity == previous.identity
         guard sameTrack else { return incoming }
         return Track(title: title, artist: artist, album: album, artwork: previous.artwork, imageURL: previous.imageURL,
                      playing: playing, position: previous.position(at: now),
-                     duration: duration ?? previous.duration, captured: now, appleID: apple ? id ?? previous.appleID : nil)
+                     duration: duration ?? previous.duration, captured: now, appleID: apple ? id ?? previous.appleID : nil,
+                     spotifyURI: apple ? nil : spotifyURI, favorited: apple ? previous.favorited : nil)
     }
 }
 

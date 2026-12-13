@@ -3,7 +3,7 @@ import AppKit
 import Combine
 
 enum NotchFeature: String, CaseIterable {
-    case dashboard, music, calendar, clock, ai, clipboard, files, notes, pomodoro
+    case dashboard, music, calendar, clock, ai, clipboard, files, notes, pomodoro, todo
 
     var title: String {
         switch self {
@@ -11,27 +11,21 @@ enum NotchFeature: String, CaseIterable {
         case .music: "Music"
         case .calendar: "Calendar"
         case .clock: "Timer"
-        case .ai: "AI"
+        case .ai: "AI Activity"
         case .clipboard: "Clipboard"
         case .files: "Files"
         case .notes: "Notes"
         case .pomodoro: "Pomodoro"
+        case .todo: "To-do"
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .dashboard: "rectangle.split.3x1"
-        case .music: "music.note"
-        case .calendar: "calendar"
-        case .clock: "timer"
-        case .ai: "sparkle"
-        case .clipboard: "list.clipboard"
-        case .files: "tray"
-        case .notes: "note.text"
-        case .pomodoro: "hourglass"
-        }
-    }
+}
+
+enum SelaLayout: String, CaseIterable {
+    case floating, integrated
+
+    var title: String { self == .floating ? "Floating" : "All in Notch" }
 }
 
 struct ClockReading: Equatable, Sendable {
@@ -69,11 +63,14 @@ struct AIActivity: Identifiable {
 struct CompactNotchLayout {
     let notchWidth: CGFloat
     let primary: NotchFeature?
-    let iconsOnLeft: Bool
+    let secondary: NotchFeature?
 
-    var wingWidth: CGFloat { primary == nil ? 0 : 96 }
-    var width: CGFloat { notchWidth + wingWidth * 2 }
-    var showsStatusOnLeft: Bool { primary == .clock || primary == .music || !iconsOnLeft }
+    var mainWingWidth: CGFloat {
+        guard let primary else { return 0 }
+        return primary == .clock || primary == .pomodoro ? 84 : 34
+    }
+    var leftWingWidth: CGFloat { mainWingWidth + (secondary == nil ? 0 : 28) }
+    var width: CGFloat { leftWingWidth + notchWidth + mainWingWidth }
 }
 
 @MainActor
@@ -90,6 +87,13 @@ final class NotchModel: NSObject, ObservableObject {
     @Published var topInset: CGFloat = 0
     @Published var notchWidth: CGFloat = 0
     @Published var expandedSize = CGSize(width: 704, height: 350)
+    @Published var layout = UserDefaults.standard.string(forKey: "selaLayout").flatMap(SelaLayout.init(rawValue:)) ?? .integrated {
+        didSet {
+            guard layout != oldValue else { return }
+            UserDefaults.standard.set(layout.rawValue, forKey: "selaLayout")
+            geometryChanged?()
+        }
+    }
     @Published var draggingFiles = false
     @Published var iconsOnLeft = UserDefaults.standard.object(forKey: "iconsOnLeft") as? Bool ?? true {
         didSet {
@@ -120,12 +124,15 @@ final class NotchModel: NSObject, ObservableObject {
     @Published var aiSection = AISection.activity
     @Published private var completedActivity: AIActivity?
     @Published private(set) var hookMessage: String?
+    @Published var opensTodoComposer = false
     @Published private var chosenTab: NotchFeature?
     @Published private var compactChoice: NotchFeature?
+    private var compactAutomatic: NotchFeature?
     let calendar = NotchCalendar()
     let clipboard = ClipboardHistory()
     let shelf = FileShelf()
     let notes = LocalNotes()
+    let todos = LocalTodos()
     let pomodoro = PomodoroTimer()
     let music = MusicLibrary()
     let aiUsage = AIUsage()
@@ -160,14 +167,15 @@ final class NotchModel: NSObject, ObservableObject {
         }
         inbox = ActivityInbox { [weak self] event in self?.receiveActivity(event) }
         inbox?.start()
+        updateCompactSelection()
         music.changed = { [weak self] in
-            self?.releaseCompactChoiceIfFinished()
+            self?.updateCompactSelection()
             self?.geometryChanged?()
         }
         pomodoro.changed = { [weak self] in
             guard let self else { return }
             objectWillChange.send()
-            releaseCompactChoiceIfFinished()
+            updateCompactSelection()
             geometryChanged?()
         }
 
@@ -183,10 +191,11 @@ final class NotchModel: NSObject, ObservableObject {
 
     private static func savedTabOrder() -> [NotchFeature] {
         let preference = UserDefaults.standard.stringArray(forKey: "tabOrder") ?? []
+        let editorial: [NotchFeature] = [.dashboard, .calendar, .music, .clock, .clipboard, .todo, .files, .notes, .ai, .pomodoro]
         var result: [NotchFeature] = []
         let saved = preference.compactMap(NotchFeature.init(rawValue:))
         let current = saved.contains(.dashboard) ? saved : [.dashboard] + saved
-        for item in current + NotchFeature.allCases where !result.contains(item) {
+        for item in current + editorial where !result.contains(item) {
             result.append(item)
         }
         return result
@@ -197,7 +206,7 @@ final class NotchModel: NSObject, ObservableObject {
         let stored = defaults.stringArray(forKey: "enabledTabs") ?? NotchFeature.allCases.map(\.rawValue)
         var enabled = Set(stored.compactMap(NotchFeature.init(rawValue:)))
         let savedOrder = defaults.stringArray(forKey: "tabOrder") ?? []
-        for feature in [NotchFeature.dashboard, .notes, .pomodoro] where !savedOrder.contains(feature.rawValue) {
+        for feature in [NotchFeature.dashboard, .notes, .pomodoro, .todo] where !savedOrder.contains(feature.rawValue) {
             enabled.insert(feature)
         }
         return enabled
@@ -208,18 +217,26 @@ final class NotchModel: NSObject, ObservableObject {
         UserDefaults.standard.set(enabledTabs.map(\.rawValue).sorted(), forKey: "enabledTabs")
     }
 
-    static let availableWidgets: [NotchFeature] = [.music, .calendar, .clipboard, .notes, .pomodoro]
+    static let availableWidgets: [NotchFeature] = [.music, .calendar, .clipboard, .notes, .pomodoro, .todo]
 
     private static func savedDashboardWidgets() -> Set<NotchFeature> {
-        let stored = UserDefaults.standard.stringArray(forKey: "dashboardWidgets")
-        let selected = Set(stored?.compactMap(NotchFeature.init(rawValue:)) ?? [.music, .calendar, .clipboard])
-        return Set(availableWidgets.filter { selected.contains($0) }.prefix(3))
+        let defaults = UserDefaults.standard
+        let stored = defaults.stringArray(forKey: "dashboardWidgets")
+        var selected = Set(stored?.compactMap(NotchFeature.init(rawValue:)) ?? [.music, .calendar, .clipboard, .todo])
+        if !defaults.bool(forKey: "didAddTodoWidget") {
+            if stored != nil, selected.count < 4 {
+                selected.insert(.todo)
+                defaults.set(selected.map(\.rawValue).sorted(), forKey: "dashboardWidgets")
+            }
+            defaults.set(true, forKey: "didAddTodoWidget")
+        }
+        return Set(availableWidgets.filter { selected.contains($0) }.prefix(4))
     }
 
     func setDashboardWidget(_ feature: NotchFeature, enabled: Bool) {
         guard Self.availableWidgets.contains(feature) else { return }
         if enabled {
-            guard dashboardWidgets.count < 3 else { return }
+            guard dashboardWidgets.count < 4 else { return }
             dashboardWidgets.insert(feature)
         } else {
             dashboardWidgets.remove(feature)
@@ -240,8 +257,10 @@ final class NotchModel: NSObject, ObservableObject {
     }
 
     var compactPrimary: NotchFeature? {
-        if let compactChoice, activeFeatures.contains(compactChoice) { return compactChoice }
-        return activeFeatures.first ?? (completion != nil && enabledTabs.contains(.ai) ? .ai : nil)
+        let active = activeFeatures
+        if let compactChoice, active.contains(compactChoice) { return compactChoice }
+        if let compactAutomatic, active.contains(compactAutomatic) { return compactAutomatic }
+        return active.first ?? (completion != nil && enabledTabs.contains(.ai) ? .ai : nil)
     }
 
     var completion: AIProvider? { completedActivity?.provider }
@@ -258,12 +277,30 @@ final class NotchModel: NSObject, ObservableObject {
         if completion != nil, enabledTabs.contains(.ai), current != .ai, !alternates.contains(.ai) {
             alternates.append(.ai)
         }
-        if codexStatus != nil { alternates.removeAll { $0 == .ai } }
+        if !expanded {
+            alternates.removeAll { $0 == compactLayout.secondary }
+        } else if codexStatus != nil {
+            alternates.removeAll { $0 == .ai || $0 == .music }
+        }
         return alternates
     }
 
     var compactLayout: CompactNotchLayout {
-        CompactNotchLayout(notchWidth: notchWidth, primary: compactPrimary, iconsOnLeft: iconsOnLeft)
+        let primary = compactPrimary
+        var secondary = activeFeatures.first { $0 != primary }
+        if secondary == nil, primary != .ai, enabledTabs.contains(.ai), completion != nil { secondary = .ai }
+        return CompactNotchLayout(notchWidth: notchWidth, primary: primary, secondary: secondary)
+    }
+
+    var floatingWidgets: [NotchFeature] {
+        guard layout == .floating else { return [] }
+        return visibleWidgets.filter { $0 == .clipboard || $0 == .todo }
+    }
+
+    var shelfWidgets: [NotchFeature] {
+        guard layout == .floating, !showSettings else { return [] }
+        if tab == .clipboard { return [.clipboard] }
+        return tab == .dashboard ? floatingWidgets : []
     }
 
     var tab: NotchFeature {
@@ -304,6 +341,24 @@ final class NotchModel: NSObject, ObservableObject {
         showSettings = false
         choose(.ai)
         expand()
+    }
+
+    func openCompactActivity(_ feature: NotchFeature) {
+        if feature == .ai {
+            openCodexActivity()
+        } else {
+            if feature == .music, let provider = music.playingProvider, music.provider != provider {
+                music.select(provider)
+            }
+            showSettings = false
+            choose(feature)
+            expand()
+        }
+    }
+
+    func composeTodo() {
+        opensTodoComposer = true
+        choose(.todo)
     }
 
     func chooseAlternate(_ feature: NotchFeature) {
@@ -379,7 +434,7 @@ final class NotchModel: NSObject, ObservableObject {
         UserDefaults.standard.set(false, forKey: "chatGPTDesktopEnabled")
         Task { await desktopAI?.refresh() }
         activities.removeAll { $0.provider == .chatgpt }
-        releaseCompactChoiceIfFinished()
+        updateCompactSelection()
         geometryChanged?()
     }
 
@@ -517,8 +572,10 @@ final class NotchModel: NSObject, ObservableObject {
             if widgets.contains(.music) { music.refresh() }
             if widgets.contains(.calendar) { calendar.update() }
             if widgets.contains(.notes) { notes.load() }
+            if widgets.contains(.todo) { todos.load() }
         case .music: music.refresh()
         case .calendar: calendar.update()
+        case .todo: todos.load()
         case .clock where accessibilityGranted: Task { await clockProbe?.refresh() }
         case .ai: Task { await desktopAI?.refresh() }
         default: break
@@ -563,7 +620,7 @@ final class NotchModel: NSObject, ObservableObject {
         if event.phase == .completed, !confirmsHook, Date.now.timeIntervalSince(event.sentAt) < 30 {
             showCompletion(activity)
         }
-        releaseCompactChoiceIfFinished()
+        updateCompactSelection()
         geometryChanged?()
     }
 
@@ -604,8 +661,12 @@ final class NotchModel: NSObject, ObservableObject {
         if DesktopAI.provider(app) != nil { Task { await desktopAI?.refresh() } }
     }
 
-    private func releaseCompactChoiceIfFinished() {
-        if let compactChoice, !activeFeatures.contains(compactChoice) { self.compactChoice = nil }
+    private func updateCompactSelection() {
+        let active = activeFeatures
+        if let compactChoice, !active.contains(compactChoice) { self.compactChoice = nil }
+        if compactAutomatic == nil || !active.contains(where: { $0 == compactAutomatic }) {
+            compactAutomatic = active.first
+        }
     }
 
     func stopCodexMonitoring() {
@@ -645,7 +706,7 @@ final class NotchModel: NSObject, ObservableObject {
         clock = next
         if next == nil { clockIsEstimated = false }
         clockExpiry?.cancel()
-        releaseCompactChoiceIfFinished()
+        updateCompactSelection()
         geometryChanged?()
         guard let next, next.pausedSeconds == nil else { return }
         clockExpiry = Task { [weak self] in
