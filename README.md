@@ -30,6 +30,8 @@ Hasil build ada di `build/Build/Products/Release/Sela.app`.
 
 Hover di dekat notch atau klik bagian tengah untuk membuka panel. Dashboard menampilkan musik yang sedang diputar, kalender bulanan dengan agenda tanggal yang dipilih, dan item clipboard terbaru dalam tiga kolom. Panel menutup saat kursor meninggalkan panel dan tombol aktivitas. Kamu juga bisa membukanya lewat Open Sela di menu bar. Aktivitas lain muncul sebagai tombol di luar panel. Klik tombol untuk mengganti aktivitas yang tampil. Badge selesai Codex tampil selama 8 detik di notch. Badge selesai untuk aktivitas AI lain tampil selama 4,5 detik. Settings bisa mengatur urutan dan visibilitas tab, sisi tombol aktivitas, dan tampilan saat fullscreen.
 
+Dock ikon di bawah panel membuka tiap alat. Arahkan kursor ke ikon untuk melihat namanya. Di **Settings → Dashboard widgets**, pilih hingga tiga widget dari alat yang tampil di dock. Setelan urutan ikon juga mengatur urutan widget.
+
 Saat dibuka pertama kali dari Applications, Sela mendaftarkan diri agar muncul kembali setelah login. Pengaturan ini bisa diubah dari **Settings → Open at Login**. Jika macOS meminta persetujuan, klik **Open Login Items…**.
 
 ## Sambungkan fitur
@@ -43,8 +45,10 @@ Saat dibuka pertama kali dari Applications, Sela mendaftarkan diri agar muncul k
 - **Apple Music dan Spotify** — Saat Music menjadi aktivitas utama, island menampilkan judul dan cover lagu. Di tab Music, pilih pemutar dan klik Connect untuk mengaktifkan kontrol playback dan membaca cover. macOS akan meminta Automation jika diperlukan. Saat artwork Apple Music belum tersedia dari pemutar, Sela mencari judul, artis, dan album di katalog Apple untuk memuat cover yang cocok. Dashboard menampilkan lirik di bawah kontrol musik. Tab Music juga punya tombol Lyrics. Sela mencari lirik melalui LRCLIB dengan judul dan artis. Sinkronisasi tersedia jika data berisi timestamp.
 - **YouTube Music** — Pilih YouTube Music di tab Music, lalu klik Set up Chrome. Finder akan menampilkan folder ChromeMusic. Di chrome://extensions, aktifkan Developer mode dan pilih Load unpacked untuk folder tersebut. Buka ulang music.youtube.com atau web app-nya. Jika Sela.app dipindahkan, jalankan Set up Chrome lagi untuk memperbarui path.
 - **Calendar** — Klik Connect Calendar untuk menampilkan agenda macOS. Pilih tanggal pada grid untuk melihat agenda hari itu.
-- **Clipboard** — Aktifkan Clipboard history, lalu salin teks, link atau screenshot ke clipboard. Klik hasil untuk menyalin kembali. Riwayat lokal menyimpan hingga 50 item selama maksimal 24 jam. Saat aktif, app mengecek clipboard setiap 125 ms. Salinan yang langsung tertimpa sebelum sempat dibaca masih bisa terlewat. Untuk langsung menyalin screenshot area, gunakan Control–Shift–Command–4.
-- **Files** — Drag file ke notch untuk membuka rak. Drag nama file dari rak ke tujuan untuk mengirim salinan. Tombol hapus di rak hanya menghapus referensi atau salinan yang dibuat app.
+- **Clipboard** — Aktifkan Clipboard history, lalu salin teks, link atau screenshot ke clipboard. Gunakan filter atau pencarian, lalu klik hasil untuk menyalin kembali. Riwayat menyimpan hingga 50 item selama 24 jam dan hingga 20 item yang dipin sampai dilepas atau dihapus. Saat aktif, app mengecek clipboard setiap 125 ms. Salinan yang langsung tertimpa sebelum sempat dibaca masih bisa terlewat. Untuk langsung menyalin screenshot area, gunakan Control–Shift–Command–4.
+- **Files** — Drag file ke notch untuk membuka rak. Drag kartu ke tujuan untuk mengirim salinan, atau gunakan aksi Finder dan menu Share macOS. Tombol hapus di rak hanya menghapus referensi atau salinan yang dibuat app.
+- **Notes** — Buat dan cari catatan teks langsung dari notch. Catatan disimpan otomatis di Mac.
+- **Pomodoro** — Mulai sesi Focus atau Break dari 1 sampai 480 menit. Hitung mundur tetap tampil di notch saat panel tertutup. Sesi tersedia lagi setelah Sela dibuka ulang.
 
 ## Uji event AI lokal
 

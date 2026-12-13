@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-private let panelInk = Color(red: 0.045, green: 0.047, blue: 0.056)
-private let panelTint = Color(red: 0.66, green: 0.79, blue: 1)
-private let doneTint = Color(red: 0.52, green: 0.86, blue: 0.68)
+private let panelInk = Color(red: 0.075, green: 0.084, blue: 0.102)
+private let panelTint = Color(red: 0.64, green: 0.9, blue: 0.81)
+private let doneTint = Color(red: 0.68, green: 0.89, blue: 0.57)
 
 @MainActor
 struct NotchView: View {
@@ -18,22 +18,15 @@ struct NotchView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let radius = min(24, 7 + max(0, geometry.size.height - model.topInset) / 5)
+            let radius = min(28, 8 + max(0, geometry.size.height - model.topInset) / 5)
             let outline = UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: radius,
                                                  bottomTrailingRadius: radius, topTrailingRadius: 0)
             ZStack {
-                outline.fill(model.expanded ? panelInk : .black)
+                Color.black
                 ZStack {
                     if model.expanded {
                         expanded
                             .frame(width: model.expandedSize.width, height: model.expandedSize.height)
-                            .overlay(alignment: .topTrailing) {
-                                if let status = model.codexStatus {
-                                    codexBadge(status)
-                                        .frame(height: model.topInset)
-                                        .padding(.trailing, 17)
-                                }
-                            }
                             .position(x: geometry.size.width / 2, y: model.expandedSize.height / 2)
                             .transition(.opacity)
                     } else {
@@ -48,6 +41,7 @@ struct NotchView: View {
             .contentShape(outline)
         }
         .environment(\.colorScheme, .dark)
+        .tint(panelTint)
         .onExitCommand { model.collapse() }
     }
 
@@ -111,6 +105,17 @@ struct NotchView: View {
                         }
                     }
                 }
+            case .pomodoro:
+                if let reading = model.pomodoro.reading {
+                    if reading.pausedSeconds != nil {
+                        Label(reading.remaining(at: .now), systemImage: "pause.fill")
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 1)) {
+                            Label(reading.remaining(at: $0.date), systemImage: NotchFeature.pomodoro.symbol)
+                                .monospacedDigit()
+                        }
+                    }
+                }
             case .ai:
                 if model.completion != nil {
                     Label("Done", systemImage: "checkmark.circle.fill").foregroundStyle(doneTint)
@@ -140,30 +145,24 @@ struct NotchView: View {
     }
 
     private var expanded: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 4) {
-                ViewThatFits(in: .horizontal) {
-                    tabButtons(iconOnly: false).fixedSize(horizontal: true, vertical: false)
-                    tabButtons(iconOnly: true)
+        VStack(spacing: 9) {
+            HStack(spacing: 8) {
+                Text(model.showSettings ? "Settings" : model.tab == .dashboard ? "Sela" : model.tab.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .tracking(-0.35)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                if let status = model.codexStatus {
+                    codexBadge(status)
                 }
-                Spacer(minLength: 1)
-                Button {
+                chromeButton("Settings", icon: "gearshape", selected: model.showSettings) {
                     model.showSettings.toggle()
-                } label: {
-                    Image(systemName: "gearshape").frame(width: 26, height: 26)
-                        .foregroundStyle(model.showSettings ? panelTint : .white.opacity(0.65))
                 }
-                .buttonStyle(.plain).help("Settings")
-                Button {
+                chromeButton("Collapse", icon: "chevron.up") {
                     model.collapse()
-                } label: {
-                    Image(systemName: "chevron.up").font(.system(size: 11, weight: .semibold)).frame(width: 22, height: 26)
-                        .foregroundStyle(.white.opacity(0.6))
                 }
-                .buttonStyle(.plain).help("Collapse")
             }
-            .padding(4)
-            .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 3)
 
             Group {
                 if model.showSettings {
@@ -172,45 +171,68 @@ struct NotchView: View {
                     switch model.tab {
                     case .dashboard:
                         DashboardPane(music: music, calendar: model.calendar, history: model.clipboard,
-                                      enabledTabs: model.enabledTabs, choose: model.choose)
+                                      notes: model.notes, timer: model.pomodoro, widgets: model.visibleWidgets,
+                                      choose: model.choose, configure: { model.showSettings = true })
                     case .music: MusicPane(library: music)
                     case .calendar: CalendarPane(calendar: model.calendar)
                     case .clock: timer
                     case .ai: ai
                     case .clipboard: ClipboardPane(history: model.clipboard)
                     case .files: ShelfPane(shelf: model.shelf, hovering: model.draggingFiles)
+                    case .notes: NotesPane(store: model.notes)
+                    case .pomodoro: PomodoroPane(timer: model.pomodoro)
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            tabButtons
         }
-        .padding(.top, model.topInset + 7)
-        .padding(.horizontal, 17)
-        .padding(.bottom, 16)
+        .padding(.top, model.topInset + 6)
+        .padding([.horizontal, .bottom], 14)
+        .background {
+            LinearGradient(colors: [.black, panelInk, Color(red: 0.025, green: 0.032, blue: 0.042)],
+                           startPoint: .top, endPoint: .bottom)
+        }
     }
 
-    private func tabButtons(iconOnly: Bool) -> some View {
-        HStack(spacing: 4) {
+    private func chromeButton(_ title: String, icon: String, selected: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .foregroundStyle(selected ? panelTint : .white.opacity(0.78))
+                .background(selected ? panelTint.opacity(0.14) : .white.opacity(0.075), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(title)
+    }
+
+    private var tabButtons: some View {
+        HStack(spacing: 5) {
             ForEach(model.tabs, id: \.self) { feature in
+                let selected = model.tab == feature && !model.showSettings
                 Button {
                     model.showSettings = false
                     model.choose(feature)
                 } label: {
-                    let selected = model.tab == feature && !model.showSettings
-                    HStack(spacing: 4) {
-                        Image(systemName: feature.symbol)
-                        if !iconOnly { Text(feature.title) }
-                    }
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 9).frame(height: 30)
-                    .foregroundStyle(selected ? .white : .white.opacity(0.56))
-                    .background(selected ? Color.white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    DockIcon(feature: feature, selected: selected)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(feature.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(feature.title)
             }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 19))
+        .overlay {
+            RoundedRectangle(cornerRadius: 19).strokeBorder(.white.opacity(0.11))
+                .allowsHitTesting(false)
         }
     }
 
@@ -396,6 +418,7 @@ struct NotchView: View {
                 Toggle("Show over fullscreen apps", isOn: $model.showInFullscreen)
                 Toggle("Activity icons on the left", isOn: $model.iconsOnLeft)
                 Divider()
+                Text("Dock icons").font(.headline).accessibilityAddTraits(.isHeader)
                 ForEach(model.tabOrder, id: \.self) { feature in
                     HStack {
                         Toggle(isOn: Binding(get: { model.enabledTabs.contains(feature) },
@@ -412,10 +435,64 @@ struct NotchView: View {
                             .help("Move \(feature.title) later")
                     }
                 }
+                Divider()
+                Text("Dashboard widgets").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Choose up to three widgets. Show their icons in the dock to use them on the dashboard.")
+                    .foregroundStyle(.secondary)
+                ForEach(NotchModel.availableWidgets, id: \.self) { feature in
+                    Toggle(isOn: Binding(get: { model.dashboardWidgets.contains(feature) },
+                                         set: { model.setDashboardWidget(feature, enabled: $0) })) {
+                        Label(feature.title, systemImage: feature.symbol)
+                    }
+                    .disabled(model.dashboardWidgets.count >= 3 && !model.dashboardWidgets.contains(feature))
+                }
             }
             .font(.callout)
         }
         .panelCard()
+    }
+}
+
+private struct DockIcon: View {
+    let feature: NotchFeature
+    let selected: Bool
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tint: Color {
+        switch feature {
+        case .dashboard: panelTint
+        case .music: Color(red: 1, green: 0.63, blue: 0.69)
+        case .calendar: Color(red: 1, green: 0.79, blue: 0.56)
+        case .clock: Color(red: 0.64, green: 0.86, blue: 1)
+        case .ai: Color(red: 0.8, green: 0.72, blue: 1)
+        case .clipboard: Color(red: 0.73, green: 0.78, blue: 1)
+        case .files: Color(red: 0.56, green: 0.88, blue: 1)
+        case .notes: Color(red: 1, green: 0.87, blue: 0.57)
+        case .pomodoro: Color(red: 1, green: 0.71, blue: 0.54)
+        }
+    }
+
+    var body: some View {
+        let tile = RoundedRectangle(cornerRadius: 11)
+        return VStack(spacing: 3) {
+            Image(systemName: feature.symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 36, height: 36)
+                .background {
+                    tile.fill(LinearGradient(colors: [tint.opacity(selected || hovering ? 0.29 : 0.17),
+                                                       tint.opacity(0.065)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                .overlay { tile.strokeBorder(tint.opacity(selected ? 0.64 : 0.15)) }
+                .offset(y: !reduceMotion && (selected || hovering) ? -2 : 0)
+            Capsule().fill(selected ? tint : .clear).frame(width: 10, height: 2)
+        }
+        .frame(width: 44, height: 45)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: hovering)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: selected)
     }
 }
 
@@ -518,10 +595,14 @@ struct ActivityButtons: View {
 }
 
 private extension View {
-    func panelCard() -> some View {
+    func panelCard(tint: Color = .white) -> some View {
         frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(13)
-            .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 11))
+            .padding(12)
+            .background(tint.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16).strokeBorder(tint.opacity(0.13))
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -529,90 +610,133 @@ private struct DashboardPane: View {
     @ObservedObject var music: MusicLibrary
     @ObservedObject var calendar: NotchCalendar
     @ObservedObject var history: ClipboardHistory
-    let enabledTabs: Set<NotchFeature>
+    @ObservedObject var notes: LocalNotes
+    @ObservedObject var timer: PomodoroTimer
+    let widgets: [NotchFeature]
     let choose: (NotchFeature) -> Void
+    let configure: () -> Void
     @State private var copiedItem: UUID?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            section(.music) { nowPlaying }
-            section(.calendar) {
+        if widgets.isEmpty {
+            VStack(spacing: 9) {
+                Text("Choose what to show on your dashboard.").font(.callout).foregroundStyle(.secondary)
+                Button("Edit Widgets", action: configure)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .panelCard()
+        } else {
+            GeometryReader { shelf in
+                let spacing: CGFloat = 8
+                let width = max(0, shelf.size.width - spacing * CGFloat(widgets.count - 1))
+                let total = CGFloat(widgets.count) + (widgets.contains(.music) ? 0.12 : 0)
+                HStack(alignment: .top, spacing: spacing) {
+                    ForEach(widgets, id: \.self) { feature in
+                        widget(feature)
+                            .frame(width: width * (feature == .music ? 1.12 : 1) / total)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func widget(_ feature: NotchFeature) -> some View {
+        switch feature {
+        case .music:
+            section(feature, title: "Now Playing", tint: panelTint) { nowPlaying }
+        case .calendar:
+            section(feature, title: feature.title, tint: Color(red: 1, green: 0.79, blue: 0.56)) {
                 CalendarMonthGrid(calendar: calendar, compact: true)
                 Divider()
                 CalendarAgenda(calendar: calendar, compact: true)
             }
-            section(.clipboard) { clipboard }
+        case .clipboard:
+            section(feature, title: feature.title, tint: Color(red: 0.73, green: 0.78, blue: 1)) { clipboard }
+        case .notes:
+            section(feature, title: feature.title, tint: Color(red: 1, green: 0.87, blue: 0.57)) {
+                if let note = notes.notes.first {
+                    Text(note.title).font(.headline).lineLimit(1)
+                    let preview = note.text.prefix(800).split(maxSplits: 1, whereSeparator: \.isNewline)
+                        .dropFirst().first?.drop(while: \.isNewline)
+                    if let preview, !preview.isEmpty {
+                        Text(preview).font(.callout).foregroundStyle(.secondary).lineLimit(7)
+                    }
+                } else {
+                    description(notes.error ?? "Open Notes to start writing.")
+                }
+            }
+        case .pomodoro:
+            section(feature, title: feature.title, tint: Color(red: 1, green: 0.71, blue: 0.54)) {
+                if let reading = timer.reading, let session = timer.session {
+                    Text(session.mode.rawValue).font(.callout).foregroundStyle(.secondary)
+                    PomodoroCountdown(reading: reading).font(.system(size: 35, weight: .medium, design: .rounded))
+                    Button(session.pausedSeconds == nil ? "Pause" : "Resume", action: timer.togglePause)
+                } else {
+                    description(timer.finished.map { "\($0.rawValue) session complete." } ?? "No active session.")
+                    Button("Start 25 min") { timer.start(.focus, minutes: 25) }
+                }
+            }
+        default:
+            EmptyView()
         }
     }
 
     private var musicProvider: MusicProvider { music.playingProvider ?? music.provider }
 
-    private func section<Content: View>(_ feature: NotchFeature,
+    private func section<Content: View>(_ feature: NotchFeature, title: String, tint: Color,
                                         @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(feature.title, systemImage: feature.symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(panelTint)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: feature.symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 24, height: 24)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+                Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if enabledTabs.contains(feature) {
-                    Button {
-                        if feature == .music, music.provider != musicProvider { music.select(musicProvider) }
-                        choose(feature)
-                    } label: {
-                        Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Open " + feature.title)
-                    .accessibilityLabel("Open " + feature.title)
+                Button {
+                    if feature == .music, music.provider != musicProvider { music.select(musicProvider) }
+                    choose(feature)
+                } label: {
+                    Image(systemName: "arrow.up.right").font(.caption2.weight(.semibold))
+                        .frame(width: 23, height: 23)
+                        .background(.white.opacity(0.075), in: Circle())
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Open " + feature.title)
+                .accessibilityLabel("Open " + feature.title)
             }
             content()
         }
-        .panelCard()
+        .panelCard(tint: tint)
     }
 
     private var nowPlaying: some View {
         let provider = musicProvider
         let canControl = provider == .youtube || music.connected.contains(provider)
         return VStack(alignment: .leading, spacing: 9) {
-            Text(provider.title).font(.caption).foregroundStyle(.secondary)
             if let track = music.tracks[provider] {
-                HStack(alignment: .center, spacing: 9) {
-                    TrackArtwork(track: track, size: 42, radius: 7)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(track.title).font(.callout.weight(.semibold)).lineLimit(2)
+                HStack(spacing: 10) {
+                    TrackArtwork(track: track, size: 49, radius: 10)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(track.title).font(.system(size: 14, weight: .semibold)).lineLimit(2)
                         if !track.artist.isEmpty {
                             Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
+                        Text(provider.title).font(.caption2).foregroundStyle(panelTint)
                     }
                 }
                 .help([track.title, track.artist].filter { !$0.isEmpty }.joined(separator: " • "))
 
                 if track.duration > 0 {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        let elapsed = track.position(at: context.date)
-                        VStack(spacing: 4) {
-                            GeometryReader { bar in
-                                Capsule().fill(.white.opacity(0.1))
-                                    .overlay(alignment: .leading) {
-                                        Capsule().fill(panelTint)
-                                            .frame(width: bar.size.width * min(1, max(0, elapsed / track.duration)))
-                                    }
-                            }
-                            .frame(height: 3)
-                            HStack {
-                                Text(playbackTime(elapsed))
-                                Spacer()
-                                Text(playbackTime(track.duration))
-                            }
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Playback progress")
-                        .accessibilityValue("\(playbackTime(elapsed)) of \(playbackTime(track.duration))")
+                    if track.playing {
+                        TimelineView(.periodic(from: .now, by: 1)) { playbackProgress(track, at: $0.date) }
+                    } else {
+                        playbackProgress(track, at: .now)
                     }
                 }
                 if canControl {
@@ -620,12 +744,16 @@ private struct DashboardPane: View {
                         playbackButton(.previous, icon: "backward.fill", label: "Previous track", provider: provider)
                         let command: MusicCommand = provider == .apple ? (track.playing ? .pause : .play) : .toggle
                         playbackButton(command, icon: track.playing ? "pause.fill" : "play.fill",
-                                       label: track.playing ? "Pause" : "Play", provider: provider)
+                                       label: track.playing ? "Pause" : "Play", provider: provider, prominent: true)
                         playbackButton(.next, icon: "forward.fill", label: "Next track", provider: provider)
                     }
+                    .frame(maxWidth: .infinity)
                 }
             } else {
-                description(music.loading.contains(provider) ? "Reading playback…" : "No track playing")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(provider.title).font(.callout.weight(.semibold))
+                    description(music.loading.contains(provider) ? "Reading playback…" : "No track playing")
+                }
             }
 
             if let error = music.errors[provider] {
@@ -645,18 +773,37 @@ private struct DashboardPane: View {
         .controlSize(.small)
     }
 
+    private func playbackProgress(_ track: Track, at date: Date) -> some View {
+        let elapsed = track.position(at: date)
+        return VStack(spacing: 4) {
+            ProgressView(value: elapsed, total: track.duration).tint(panelTint).controlSize(.mini)
+            HStack {
+                Text(playbackTime(elapsed))
+                Spacer()
+                Text(playbackTime(track.duration))
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playback progress")
+        .accessibilityValue("\(playbackTime(elapsed)) of \(playbackTime(track.duration))")
+    }
+
     private func playbackTime(_ duration: Double) -> String {
         let seconds = max(0, Int(duration))
         return "\(seconds / 60):" + String(format: "%02d", seconds % 60)
     }
 
     private func playbackButton(_ command: MusicCommand, icon: String, label: String,
-                                provider: MusicProvider) -> some View {
+                                provider: MusicProvider, prominent: Bool = false) -> some View {
         Button {
             music.run(command, provider: provider, userInitiated: true)
         } label: {
-            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).frame(width: 26, height: 26)
-                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            Image(systemName: icon).font(.system(size: 12, weight: .semibold))
+                .frame(width: prominent ? 34 : 28, height: prominent ? 34 : 28)
+                .foregroundStyle(prominent ? panelInk : .white)
+                .background(prominent ? panelTint : .white.opacity(0.08), in: Circle())
         }
         .buttonStyle(.plain)
         .disabled(music.controlling.contains(provider))
@@ -667,14 +814,15 @@ private struct DashboardPane: View {
     private var clipboard: some View {
         VStack(alignment: .leading, spacing: 7) {
             if !history.enabled {
-                Button("Enable Clipboard History") { history.setEnabled(true) }
+                description("Keep recent text, links, and screenshots here.")
+                Button("Enable History") { history.setEnabled(true) }
                     .controlSize(.small)
             }
             if let error = history.error { description(error) }
             if history.items.isEmpty, history.enabled {
                 description("Copy text, a link, or a screenshot.")
             }
-            ForEach(history.items.prefix(4)) { item in
+            ForEach(history.orderedItems.prefix(4)) { item in
                 Button {
                     history.copy(item)
                     copiedItem = item.id
@@ -683,16 +831,20 @@ private struct DashboardPane: View {
                         if let thumbnail = history.thumbnail(item) {
                             Image(nsImage: thumbnail).resizable().scaledToFit().frame(width: 17, height: 15)
                         } else {
-                            let icon = item.kind == .link ? "link" : item.kind == .image ? "photo" : "text.alignleft"
-                            Image(systemName: icon).frame(width: 17)
+                            Image(systemName: item.symbol).frame(width: 17)
                         }
                         Text(item.text ?? "Screenshot").lineLimit(1)
                         Spacer(minLength: 0)
-                        if copiedItem == item.id { Image(systemName: "checkmark").foregroundStyle(doneTint) }
+                        if copiedItem == item.id {
+                            Image(systemName: "checkmark").foregroundStyle(doneTint)
+                        } else if item.pinned == true {
+                            Image(systemName: "pin.fill").foregroundStyle(panelTint)
+                                .accessibilityLabel("Pinned")
+                        }
                     }
-                    .font(.caption).padding(6)
+                    .font(.caption).padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    .background(.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
                 .help(copiedItem == item.id ? "Copied" : "Copy to clipboard")
@@ -754,11 +906,12 @@ private struct CalendarMonthGrid: View {
                                 Text(day.formatted(.dateTime.day()))
                                     .font(.system(size: compact ? 11 : 12, weight: selected ? .semibold : .regular,
                                                   design: .monospaced))
-                                Circle().fill(hasEvents ? panelTint : .clear).frame(width: 3, height: 3)
+                                Circle().fill(hasEvents ? (selected ? .black : panelTint) : .clear)
+                                    .frame(width: 3, height: 3)
                             }
                             .frame(maxWidth: .infinity).frame(height: dayHeight)
-                            .background(selected ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                            .foregroundStyle(today ? panelTint : .white)
+                            .background(selected ? panelTint : .clear, in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(selected ? panelInk : today ? panelTint : .white)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -831,7 +984,29 @@ private struct CalendarAgenda: View {
 }
 
 private struct ClipboardPane: View {
+    private enum Filter: String, CaseIterable {
+        case all = "All", pinned = "Pinned", text = "Text", links = "Links", images = "Images"
+
+        func matches(_ item: ClipboardHistory.Item) -> Bool {
+            switch self {
+            case .all: true
+            case .pinned: item.pinned == true
+            case .text: item.kind == .text
+            case .links: item.kind == .link
+            case .images: item.kind == .image
+            }
+        }
+    }
+
     @ObservedObject var history: ClipboardHistory
+    @State private var filter = Filter.all
+
+    private var filteredItems: [ClipboardHistory.Item] {
+        history.orderedItems.filter { item in
+            filter.matches(item) && (history.query.isEmpty ||
+                (item.text ?? "Screenshot").localizedCaseInsensitiveContains(history.query))
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -844,7 +1019,13 @@ private struct ClipboardPane: View {
                 }
             }
             if !history.items.isEmpty {
-                TextField("Search clipboard", text: $history.query).textFieldStyle(.roundedBorder)
+                HStack(spacing: 10) {
+                    TextField("Search clipboard", text: $history.query).textFieldStyle(.roundedBorder)
+                    Picker("Filter clipboard", selection: $filter) {
+                        ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                }
             }
             if let error = history.error {
                 Text(error).font(.caption).foregroundStyle(panelTint)
@@ -853,42 +1034,69 @@ private struct ClipboardPane: View {
                 Text(history.enabled ? "Copy text, a link, or a screenshot to see it here." : "Turn on history to keep up to 50 items for 24 hours.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                let filtered = history.items.filter {
-                    history.query.isEmpty || ($0.text ?? "Screenshot").localizedCaseInsensitiveContains(history.query)
-                }
-                ScrollView {
-                    LazyVStack(spacing: 5) {
-                        ForEach(filtered) { item in
-                            HStack {
-                                Button {
-                                    history.copy(item)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        if let thumbnail = history.thumbnail(item) {
-                                            Image(nsImage: thumbnail).resizable().scaledToFit().frame(width: 34, height: 23)
-                                        } else {
-                                            Image(systemName: item.kind == .link ? "link" : "text.alignleft").frame(width: 23)
-                                        }
-                                        Text(item.text ?? "Screenshot").lineLimit(1)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain).help("Copy to clipboard")
-                                Button { history.remove(item.id) } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(.plain).accessibilityLabel("Remove clipboard item").help("Remove")
-                            }
-                            .font(.callout).padding(7)
-                            .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                let items = filteredItems
+                if items.isEmpty {
+                    Text(filter == .pinned && history.query.isEmpty ? "Pinned items stay here." : "No matching items.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 5) {
+                            ForEach(items) { item in clipboardRow(item) }
                         }
                     }
                 }
             }
         }
         .confirmationDialog("Clear clipboard history?", isPresented: $history.confirmClear) {
-            Button("Clear history", role: .destructive, action: history.clear)
+            Button("Clear all items", role: .destructive, action: history.clear)
+        } message: {
+            Text("This also removes pinned items.")
         }
         .panelCard()
+    }
+
+    private func clipboardRow(_ item: ClipboardHistory.Item) -> some View {
+        let pinned = item.pinned == true
+        let pinLabel = pinned ? "Unpin clipboard item" : "Pin clipboard item"
+        return HStack(spacing: 7) {
+            Button {
+                history.copy(item)
+            } label: {
+                HStack(spacing: 9) {
+                    if let thumbnail = history.thumbnail(item) {
+                        Image(nsImage: thumbnail).resizable().scaledToFit().frame(width: 34, height: 24)
+                    } else {
+                        Image(systemName: item.symbol).imageScale(.small).frame(width: 34)
+                    }
+                    Text(item.text ?? "Screenshot").lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help("Copy to clipboard")
+            Button { history.togglePin(item.id) } label: {
+                Image(systemName: pinned ? "pin.fill" : "pin")
+                    .foregroundStyle(pinned ? panelTint : .secondary)
+                    .frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(pinLabel).help(pinLabel)
+            Button { history.remove(item.id) } label: {
+                Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel("Remove clipboard item").help("Remove")
+        }
+        .font(.callout).padding(6)
+        .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private extension ClipboardHistory.Item {
+    var symbol: String {
+        switch kind {
+        case .link: "link"
+        case .image: "photo"
+        case .text: "text.alignleft"
+        }
     }
 }
 
@@ -898,39 +1106,236 @@ private struct ShelfPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Drop files here", systemImage: "tray.and.arrow.down")
-                .font(.callout.weight(.semibold)).foregroundStyle(hovering ? panelTint : .white.opacity(0.8))
-                .frame(maxWidth: .infinity, minHeight: 43)
-                .background(hovering ? panelTint.opacity(0.13) : .white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                }
+            VStack(spacing: 6) {
+                Image(systemName: "tray.and.arrow.down").font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(panelTint)
+                    .accessibilityHidden(true)
+                Text("Drop files here").font(.callout.weight(.semibold))
+                Text("Drag tiles out to copy files").font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 76)
+            .background(hovering ? panelTint.opacity(0.13) : .white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(hovering ? panelTint : .white.opacity(0.24),
+                                  style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .allowsHitTesting(false)
+            }
             if let error = shelf.error { Text(error).font(.caption).foregroundStyle(panelTint) }
-            if shelf.items.isEmpty {
-                Text("Drag from Finder or another app. Drag an item out to send a copy to your destination.")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
+            if !shelf.items.isEmpty {
                 ScrollView {
-                    LazyVStack(spacing: 5) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 122), spacing: 8)], spacing: 8) {
                         ForEach(shelf.items) { item in
-                            let url = shelf.url(for: item)
-                            HStack {
-                                Label(url.lastPathComponent, systemImage: "doc")
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                                    .overlay(FileDragHandle(url: url))
-                                Button { shelf.remove(item) } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(.plain).accessibilityLabel("Remove \(url.lastPathComponent)").help("Remove from shelf")
-                            }
-                            .font(.callout).padding(7)
-                            .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                            fileTile(item)
                         }
                     }
                 }
             }
         }
         .panelCard()
+    }
+
+    private func fileTile(_ item: FileShelf.Item) -> some View {
+        let url = shelf.url(for: item)
+        let name = url.lastPathComponent
+        return VStack(spacing: 4) {
+            VStack(spacing: 6) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                    .resizable().scaledToFit().frame(width: 33, height: 33)
+                    .accessibilityHidden(true)
+                Text(name).font(.caption.weight(.medium)).lineLimit(1).truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .overlay { FileDragHandle(url: url) }
+            .help(name)
+
+            HStack(spacing: 9) {
+                Button { shelf.reveal(item) } label: {
+                    Image(systemName: "folder").frame(width: 25, height: 23).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Reveal \(name) in Finder").help("Reveal in Finder")
+                ShareLink(item: url) {
+                    Image(systemName: "square.and.arrow.up").frame(width: 25, height: 23).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Share \(name)").help("Share file")
+                Button { shelf.remove(item) } label: {
+                    Image(systemName: "xmark").frame(width: 25, height: 23).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Remove \(name) from tray").help("Remove from tray")
+            }
+            .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(8)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
+    }
+}
+
+private struct NotesPane: View {
+    @ObservedObject var store: LocalNotes
+    @AppStorage("selectedSelaNote") private var selected = ""
+    @State private var search = ""
+    @State private var confirmDelete = false
+    @FocusState private var editing: Bool
+
+    private var current: LocalNotes.Note? {
+        store.notes.first(where: { $0.id.uuidString == selected }) ?? store.notes.first
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    TextField("Search notes", text: $search).textFieldStyle(.roundedBorder)
+                    Button {
+                        guard let id = store.create() else { return }
+                        search = ""
+                        selected = id.uuidString
+                        editing = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("New note").help("New note")
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(store.notes.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }) { note in
+                            Button {
+                                selected = note.id.uuidString
+                            } label: {
+                                Text(note.title).font(.callout.weight(.medium)).lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(8)
+                                    .background(current?.id == note.id ? panelTint.opacity(0.15) : .white.opacity(0.045),
+                                                in: RoundedRectangle(cornerRadius: 7))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(current?.id == note.id ? .isSelected : [])
+                        }
+                    }
+                }
+                if let error = store.error {
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                    Button("Retry") {
+                        store.load()
+                        store.save()
+                    }
+                }
+                if current != nil {
+                    Button { confirmDelete = true } label: {
+                        Label("Delete Note", systemImage: "trash")
+                    }
+                }
+            }
+            .frame(width: 184)
+            Divider()
+            if let note = current {
+                TextEditor(text: Binding(
+                    get: { store.notes.first(where: { $0.id == note.id })?.text ?? "" },
+                    set: { store.update(note.id, text: $0) }
+                ))
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 9))
+                .accessibilityLabel("Note text")
+                .focused($editing)
+                .id(note.id)
+            } else {
+                Text("Create a note to start writing.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .confirmationDialog("Delete this note?", isPresented: $confirmDelete, presenting: current) { note in
+            Button("Delete Note", role: .destructive) { store.remove(note.id) }
+        }
+        .onAppear(perform: store.load)
+        .onDisappear(perform: store.save)
+        .panelCard()
+    }
+}
+
+private struct PomodoroPane: View {
+    @ObservedObject var timer: PomodoroTimer
+    @State private var mode = PomodoroTimer.Mode.focus
+    @State private var minutes = ""
+
+    private var duration: Int? {
+        if minutes.isEmpty { return mode.defaultMinutes }
+        return Int(minutes).flatMap { (1...480).contains($0) ? $0 : nil }
+    }
+
+    var body: some View {
+        HStack(spacing: 26) {
+            VStack(alignment: .leading, spacing: 8) {
+                let activeMode = timer.session?.mode ?? mode
+                Label(activeMode.rawValue, systemImage: "hourglass")
+                    .font(.callout.weight(.semibold)).foregroundStyle(panelTint)
+                Group {
+                    if let reading = timer.reading {
+                        PomodoroCountdown(reading: reading)
+                    } else {
+                        Text("\(duration ?? mode.defaultMinutes):00")
+                    }
+                }
+                .font(.system(size: 52, weight: .medium, design: .rounded)).monospacedDigit()
+                if let finished = timer.finished {
+                    Text("\(finished.rawValue) session complete.").font(.callout).foregroundStyle(.secondary)
+                } else if timer.session?.pausedSeconds != nil {
+                    Text("Paused").font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if let session = timer.session {
+                    HStack {
+                        Button(session.pausedSeconds == nil ? "Pause" : "Resume", action: timer.togglePause)
+                        Button("Stop", action: timer.stop)
+                    }
+                } else {
+                    Picker("Session type", selection: $mode) {
+                        ForEach(PomodoroTimer.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.segmented)
+                    .onChange(of: mode) { _, _ in minutes = "" }
+
+                    HStack {
+                        TextField("\(mode.defaultMinutes)", text: $minutes).textFieldStyle(.roundedBorder)
+                            .monospacedDigit().accessibilityLabel("Session length in minutes")
+                            .onSubmit(start)
+                        Text("min").foregroundStyle(.secondary)
+                        Button("Start", action: start).disabled(duration == nil)
+                    }
+                    Text("1–480 minutes").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 210, alignment: .leading)
+        }
+        .padding(14)
+        .frame(maxHeight: .infinity)
+        .panelCard(tint: panelTint)
+    }
+
+    private func start() {
+        guard let duration else { return }
+        timer.start(mode, minutes: duration)
+    }
+}
+
+private struct PomodoroCountdown: View {
+    let reading: ClockReading
+
+    var body: some View {
+        Group {
+            if reading.pausedSeconds == nil {
+                TimelineView(.periodic(from: .now, by: 1)) { Text(reading.remaining(at: $0.date)) }
+            } else {
+                Text(reading.remaining(at: .now))
+            }
+        }
+        .monospacedDigit()
     }
 }
 

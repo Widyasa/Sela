@@ -89,7 +89,8 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         model.loginItem.refresh()
-        if model.expanded, !model.showSettings, [.calendar, .dashboard].contains(model.tab) {
+        if model.expanded, !model.showSettings,
+           model.tab == .calendar || (model.tab == .dashboard && model.visibleWidgets.contains(.calendar)) {
             model.calendar.update()
         }
     }
@@ -108,10 +109,12 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
     @objc private func reposition() { panel?.layoutPanel(animated: false) }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.notes.save()
         model.stopCodexMonitoring()
     }
 
     @objc private func woke() {
+        model.pomodoro.reconcile()
         model.refresh()
         panel?.layoutPanel(animated: false)
     }
@@ -310,9 +313,9 @@ final class NotchPanel: NSPanel {
         let menuHeight = screen.frame.maxY - screen.visibleFrame.maxY
         let height = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : max(24, menuHeight)
         let centerWidth = physicalWidth > 0 ? physicalWidth + 12 : 112
-        let contentHeight: CGFloat = model.tab == .dashboard && !model.showSettings ? 362 : 318
+        // Keep the bottom tab bar under the pointer when switching tabs.
         let expandedSize = NSSize(width: min(704, screen.frame.width - 32),
-                                  height: min(height + contentHeight, screen.visibleFrame.height * 0.64))
+                                  height: min(height + 390, screen.visibleFrame.height * 0.64))
         if model.topInset != height { model.topInset = height }
         if model.notchWidth != centerWidth { model.notchWidth = centerWidth }
         if model.expandedSize != expandedSize { model.expandedSize = expandedSize }

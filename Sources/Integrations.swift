@@ -3,7 +3,7 @@ import AppKit
 import Combine
 
 enum NotchFeature: String, CaseIterable {
-    case dashboard, music, calendar, clock, ai, clipboard, files
+    case dashboard, music, calendar, clock, ai, clipboard, files, notes, pomodoro
 
     var title: String {
         switch self {
@@ -14,6 +14,8 @@ enum NotchFeature: String, CaseIterable {
         case .ai: "AI"
         case .clipboard: "Clipboard"
         case .files: "Files"
+        case .notes: "Notes"
+        case .pomodoro: "Pomodoro"
         }
     }
 
@@ -26,6 +28,8 @@ enum NotchFeature: String, CaseIterable {
         case .ai: "sparkle"
         case .clipboard: "list.clipboard"
         case .files: "tray"
+        case .notes: "note.text"
+        case .pomodoro: "hourglass"
         }
     }
 }
@@ -101,6 +105,7 @@ final class NotchModel: NSObject, ObservableObject {
     }
     @Published var tabOrder = NotchModel.savedTabOrder()
     @Published var enabledTabs = NotchModel.savedEnabledTabs()
+    @Published private(set) var dashboardWidgets = NotchModel.savedDashboardWidgets()
     @Published private(set) var clock: ClockReading?
     @Published var timerDuration = "5:00"
     @Published private(set) var clockStarting = false
@@ -120,6 +125,8 @@ final class NotchModel: NSObject, ObservableObject {
     let calendar = NotchCalendar()
     let clipboard = ClipboardHistory()
     let shelf = FileShelf()
+    let notes = LocalNotes()
+    let pomodoro = PomodoroTimer()
     let music = MusicLibrary()
     let aiUsage = AIUsage()
     let loginItem = LoginItem()
@@ -157,6 +164,12 @@ final class NotchModel: NSObject, ObservableObject {
             self?.releaseCompactChoiceIfFinished()
             self?.geometryChanged?()
         }
+        pomodoro.changed = { [weak self] in
+            guard let self else { return }
+            objectWillChange.send()
+            releaseCompactChoiceIfFinished()
+            geometryChanged?()
+        }
 
         let notifications = NSWorkspace.shared.notificationCenter
         notifications.addObserver(self, selector: #selector(workspaceChanged(_:)),
@@ -183,8 +196,9 @@ final class NotchModel: NSObject, ObservableObject {
         let defaults = UserDefaults.standard
         let stored = defaults.stringArray(forKey: "enabledTabs") ?? NotchFeature.allCases.map(\.rawValue)
         var enabled = Set(stored.compactMap(NotchFeature.init(rawValue:)))
-        if defaults.stringArray(forKey: "tabOrder")?.contains(NotchFeature.dashboard.rawValue) != true {
-            enabled.insert(.dashboard)
+        let savedOrder = defaults.stringArray(forKey: "tabOrder") ?? []
+        for feature in [NotchFeature.dashboard, .notes, .pomodoro] where !savedOrder.contains(feature.rawValue) {
+            enabled.insert(feature)
         }
         return enabled
     }
@@ -194,11 +208,32 @@ final class NotchModel: NSObject, ObservableObject {
         UserDefaults.standard.set(enabledTabs.map(\.rawValue).sorted(), forKey: "enabledTabs")
     }
 
+    static let availableWidgets: [NotchFeature] = [.music, .calendar, .clipboard, .notes, .pomodoro]
+
+    private static func savedDashboardWidgets() -> Set<NotchFeature> {
+        let stored = UserDefaults.standard.stringArray(forKey: "dashboardWidgets")
+        let selected = Set(stored?.compactMap(NotchFeature.init(rawValue:)) ?? [.music, .calendar, .clipboard])
+        return Set(availableWidgets.filter { selected.contains($0) }.prefix(3))
+    }
+
+    func setDashboardWidget(_ feature: NotchFeature, enabled: Bool) {
+        guard Self.availableWidgets.contains(feature) else { return }
+        if enabled {
+            guard dashboardWidgets.count < 3 else { return }
+            dashboardWidgets.insert(feature)
+        } else {
+            dashboardWidgets.remove(feature)
+        }
+        UserDefaults.standard.set(dashboardWidgets.map(\.rawValue).sorted(), forKey: "dashboardWidgets")
+    }
+
     var tabs: [NotchFeature] { tabOrder.filter { enabledTabs.contains($0) } }
+    var visibleWidgets: [NotchFeature] { tabs.filter { dashboardWidgets.contains($0) } }
 
     var activeFeatures: [NotchFeature] {
         var features: [NotchFeature] = []
         if clock != nil { features.append(.clock) }
+        if pomodoro.reading != nil { features.append(.pomodoro) }
         if activities.contains(where: { $0.phase == .running }) { features.append(.ai) }
         if music.playingTrack != nil { features.append(.music) }
         return features.filter { enabledTabs.contains($0) }
@@ -478,8 +513,10 @@ final class NotchModel: NSObject, ObservableObject {
         let currentTab = showSettings ? nil : tab
         switch currentTab {
         case .dashboard:
-            music.refresh()
-            calendar.update()
+            let widgets = visibleWidgets
+            if widgets.contains(.music) { music.refresh() }
+            if widgets.contains(.calendar) { calendar.update() }
+            if widgets.contains(.notes) { notes.load() }
         case .music: music.refresh()
         case .calendar: calendar.update()
         case .clock where accessibilityGranted: Task { await clockProbe?.refresh() }

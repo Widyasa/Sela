@@ -161,6 +161,159 @@ private enum NotchStorage {
 }
 
 @MainActor
+final class LocalNotes: ObservableObject {
+    struct Note: Identifiable, Codable {
+        let id: UUID
+        var text: String
+
+        var title: String {
+            let title = text.drop(while: \.isWhitespace).prefix { !$0.isNewline }.prefix(80)
+            return title.isEmpty ? "Untitled note" : String(title)
+        }
+    }
+
+    @Published private(set) var notes: [Note] = []
+    @Published private(set) var error: String?
+    private var loaded = false
+    private var dirty = false
+    private var saveTask: Task<Void, Never>?
+
+    func load() {
+        guard !loaded else { return }
+        let url = NotchStorage.directory.appending(path: "Notes/notes.json")
+        do {
+            notes = try JSONDecoder().decode([Note].self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            notes = []
+        } catch {
+            self.error = "Couldn’t read your saved notes."
+            return
+        }
+        loaded = true
+        error = nil
+    }
+
+    func create() -> UUID? {
+        guard loaded else { return nil }
+        let note = Note(id: UUID(), text: "")
+        notes.insert(note, at: 0)
+        dirty = true
+        save()
+        return note.id
+    }
+
+    func update(_ id: UUID, text: String) {
+        guard let index = notes.firstIndex(where: { $0.id == id }), notes[index].text != text else { return }
+        var updated = notes
+        updated.remove(at: index)
+        updated.insert(Note(id: id, text: text), at: 0)
+        notes = updated
+        dirty = true
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+            self?.save()
+        }
+    }
+
+    func remove(_ id: UUID) {
+        notes.removeAll { $0.id == id }
+        dirty = true
+        save()
+    }
+
+    func save() {
+        saveTask?.cancel()
+        saveTask = nil
+        guard loaded, dirty else { return }
+        do {
+            let url = try NotchStorage.folder("Notes").appending(path: "notes.json")
+            try JSONEncoder().encode(notes).write(to: url, options: .atomic)
+            dirty = false
+            error = nil
+        } catch {
+            self.error = "Couldn’t save your notes."
+        }
+    }
+}
+
+@MainActor
+final class PomodoroTimer: ObservableObject {
+    enum Mode: String, CaseIterable, Codable {
+        case focus = "Focus"
+        case rest = "Break"
+
+        var defaultMinutes: Int { self == .focus ? 25 : 5 }
+    }
+
+    struct Session: Codable {
+        let mode: Mode
+        let endsAt: Date
+        var pausedSeconds: Int?
+    }
+
+    @Published private(set) var session: Session?
+    @Published private(set) var finished: Mode?
+    var changed: (() -> Void)?
+    private var completion: Task<Void, Never>?
+    private static let key = "pomodoroSession"
+
+    var reading: ClockReading? {
+        session.map { ClockReading(endsAt: $0.endsAt, pausedSeconds: $0.pausedSeconds) }
+    }
+
+    init() {
+        if let saved = UserDefaults.standard.data(forKey: Self.key) {
+            session = try? JSONDecoder().decode(Session.self, from: saved)
+        }
+        reconcile()
+    }
+
+    func start(_ mode: Mode, minutes: Int) {
+        guard (1...480).contains(minutes) else { return }
+        finished = nil
+        update(Session(mode: mode, endsAt: .now.addingTimeInterval(Double(minutes * 60))))
+    }
+
+    func togglePause() {
+        guard var session else { return }
+        if let seconds = session.pausedSeconds {
+            update(Session(mode: session.mode, endsAt: .now.addingTimeInterval(Double(seconds))))
+        } else {
+            let seconds = Int(ceil(session.endsAt.timeIntervalSinceNow))
+            guard seconds > 0 else { reconcile(); return }
+            session.pausedSeconds = seconds
+            update(session)
+        }
+    }
+
+    func stop() { update(nil) }
+
+    func reconcile() {
+        completion?.cancel()
+        completion = nil
+        guard let session, session.pausedSeconds == nil else { return }
+        let remaining = session.endsAt.timeIntervalSinceNow
+        guard remaining > 0 else {
+            finished = session.mode
+            update(nil)
+            return
+        }
+        completion = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+            self?.reconcile()
+        }
+    }
+
+    private func update(_ session: Session?) {
+        self.session = session
+        UserDefaults.standard.set(session.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.key)
+        reconcile()
+        changed?()
+    }
+}
+
+@MainActor
 final class ClipboardHistory: ObservableObject {
     struct Item: Codable, Identifiable {
         enum Kind: String, Codable { case text, link, image }
@@ -168,6 +321,7 @@ final class ClipboardHistory: ObservableObject {
         let created: Date
         let kind: Kind
         let text: String?
+        var pinned: Bool? = nil
     }
 
     @Published private(set) var items: [Item] = []
@@ -179,6 +333,7 @@ final class ClipboardHistory: ObservableObject {
     private var expiration: Task<Void, Never>?
     private var change = NSPasteboard.general.changeCount
     static let sampleInterval: TimeInterval = 0.125
+    static let maxPins = 20
     private let index = NotchStorage.directory.appending(path: "Clipboard/index.json")
     private var folder: URL { index.deletingLastPathComponent() }
 
@@ -218,6 +373,22 @@ final class ClipboardHistory: ObservableObject {
                 kCGImageSourceThumbnailMaxPixelSize: 96
               ] as CFDictionary) else { return nil }
         return NSImage(cgImage: image, size: .zero)
+    }
+
+    var orderedItems: [Item] {
+        items.filter { $0.pinned == true } + items.filter { $0.pinned != true }
+    }
+
+    func togglePin(_ id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        if items[index].pinned != true && items.filter({ $0.pinned == true }).count >= Self.maxPins {
+            error = "You can pin up to \(Self.maxPins) items."
+            return
+        }
+        items[index].pinned = items[index].pinned == true ? nil : true
+        purge()
+        persist()
+        scheduleExpiration()
     }
 
     func remove(_ id: UUID) {
@@ -296,7 +467,9 @@ final class ClipboardHistory: ObservableObject {
     }
 
     private func purge() {
-        let kept = Array(items.filter { Date.now.timeIntervalSince($0.created) < 86_400 }.prefix(50))
+        let cutoff = Date.now.addingTimeInterval(-86_400)
+        let recent = Set(items.lazy.filter { $0.pinned != true && $0.created > cutoff }.prefix(50).map(\.id))
+        let kept = items.filter { $0.pinned == true || recent.contains($0.id) }
         guard kept.count != items.count else { return }
         let ids = Set(kept.map(\.id))
         let removed = items.filter { !ids.contains($0.id) }
@@ -307,7 +480,7 @@ final class ClipboardHistory: ObservableObject {
 
     private func scheduleExpiration() {
         expiration?.cancel()
-        guard let oldest = items.last else { return }
+        guard let oldest = items.last(where: { $0.pinned != true }) else { return }
         expiration = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(max(0.2, oldest.created.addingTimeInterval(86_400).timeIntervalSinceNow))) }
             catch { return }
@@ -386,6 +559,16 @@ final class FileShelf: ObservableObject {
         var stale = false
         return (try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
                          relativeTo: nil, bookmarkDataIsStale: &stale)) ?? item.url
+    }
+
+    func reveal(_ item: Item) {
+        let url = url(for: item)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            error = "This file is no longer available."
+            return
+        }
+        error = nil
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func remove(_ item: Item) {
