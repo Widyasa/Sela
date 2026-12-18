@@ -3,7 +3,7 @@ import AppKit
 import Combine
 
 enum NotchFeature: String, CaseIterable {
-    case dashboard, music, calendar, clock, ai, clipboard, files, notes, pomodoro, todo
+    case dashboard, music, calendar, clock, ai, clipboard, files, notes, pomodoro, todo, teleprompter
 
     var title: String {
         switch self {
@@ -17,6 +17,7 @@ enum NotchFeature: String, CaseIterable {
         case .notes: "Notes"
         case .pomodoro: "Pomodoro"
         case .todo: "To-do"
+        case .teleprompter: "Teleprompter"
         }
     }
 
@@ -139,6 +140,7 @@ final class NotchModel: NSObject, ObservableObject {
     let loginItem = LoginItem()
     var geometryChanged: (() -> Void)?
     var fullscreenChanged: (() -> Void)?
+    var openTeleprompter: (() -> Void)?
     private var clockProbe: ClockProbe?
     private var desktopAI: DesktopAI?
     private var codexDesktop: CodexDesktopMonitor?
@@ -191,7 +193,7 @@ final class NotchModel: NSObject, ObservableObject {
 
     private static func savedTabOrder() -> [NotchFeature] {
         let preference = UserDefaults.standard.stringArray(forKey: "tabOrder") ?? []
-        let editorial: [NotchFeature] = [.dashboard, .calendar, .music, .clock, .clipboard, .todo, .files, .notes, .ai, .pomodoro]
+        let editorial: [NotchFeature] = [.dashboard, .calendar, .music, .clock, .clipboard, .todo, .files, .notes, .ai, .pomodoro, .teleprompter]
         var result: [NotchFeature] = []
         let saved = preference.compactMap(NotchFeature.init(rawValue:))
         let current = saved.contains(.dashboard) ? saved : [.dashboard] + saved
@@ -206,7 +208,7 @@ final class NotchModel: NSObject, ObservableObject {
         let stored = defaults.stringArray(forKey: "enabledTabs") ?? NotchFeature.allCases.map(\.rawValue)
         var enabled = Set(stored.compactMap(NotchFeature.init(rawValue:)))
         let savedOrder = defaults.stringArray(forKey: "tabOrder") ?? []
-        for feature in [NotchFeature.dashboard, .notes, .pomodoro, .todo] where !savedOrder.contains(feature.rawValue) {
+        for feature in [NotchFeature.dashboard, .notes, .pomodoro, .todo, .teleprompter] where !savedOrder.contains(feature.rawValue) {
             enabled.insert(feature)
         }
         return enabled
@@ -304,7 +306,8 @@ final class NotchModel: NSObject, ObservableObject {
     }
 
     var tab: NotchFeature {
-        chosenTab ?? (enabledTabs.contains(.dashboard) ? .dashboard : nil) ?? compactPrimary ?? tabs.first ?? .music
+        chosenTab ?? (enabledTabs.contains(.dashboard) ? .dashboard : nil) ?? compactPrimary
+            ?? tabs.first { $0 != .teleprompter } ?? .music
     }
 
     func expand(pinned: Bool = false) {
@@ -328,6 +331,10 @@ final class NotchModel: NSObject, ObservableObject {
     func unpin() { pinned = false }
 
     func choose(_ feature: NotchFeature) {
+        if feature == .teleprompter {
+            openTeleprompter?()
+            return
+        }
         if expanded { unpin() }
         let changed = tab != feature
         chosenTab = feature
@@ -378,7 +385,7 @@ final class NotchModel: NSObject, ObservableObject {
     func setTab(_ feature: NotchFeature, enabled: Bool) {
         if enabled {
             enabledTabs.insert(feature)
-        } else if enabledTabs.count > 1 {
+        } else if feature == .teleprompter || enabledTabs.subtracting([.teleprompter]).count > 1 {
             enabledTabs.remove(feature)
             if chosenTab == feature { chosenTab = nil }
             if compactChoice == feature { compactChoice = nil }

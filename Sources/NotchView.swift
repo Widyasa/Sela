@@ -19,7 +19,7 @@ private extension MusicProvider {
     var accent: Color { self == .spotify ? spotifyTint : musicTint }
 }
 
-private func editorialFont(_ size: CGFloat, relativeTo style: Font.TextStyle) -> Font {
+func editorialFont(_ size: CGFloat, relativeTo style: Font.TextStyle) -> Font {
     let name: String
     switch style {
     case .title, .title2, .title3, .largeTitle: name = "PlusJakartaSans-Regular_Bold"
@@ -29,7 +29,7 @@ private func editorialFont(_ size: CGFloat, relativeTo style: Font.TextStyle) ->
     return .custom(name, size: size, relativeTo: style)
 }
 
-private extension NotchFeature {
+extension NotchFeature {
     var figCraftIcon: String {
         switch self {
         case .dashboard: "home"
@@ -52,12 +52,13 @@ private extension NotchFeature {
         case .notes: noteTint
         case .pomodoro: focusTint
         case .todo: todoTint
+        case .teleprompter: Color(red: 0.64, green: 0.74, blue: 1)
         }
     }
 }
 
 @MainActor
-private struct FigCraftIcon: View {
+struct FigCraftIcon: View {
     let name: String
     var size: CGFloat = 16
     private static var images: [String: NSImage] = [:]
@@ -72,7 +73,7 @@ private struct FigCraftIcon: View {
         .accessibilityHidden(true)
     }
 
-    private static func image(named name: String) -> NSImage? {
+    static func image(named name: String) -> NSImage? {
         if let image = images[name] { return image }
         guard let url = Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "Icons"),
               let image = NSImage(contentsOf: url) else { return nil }
@@ -324,6 +325,7 @@ struct NotchView: View {
                     case .notes: NotesPane(store: model.notes)
                     case .pomodoro: PomodoroPane(timer: model.pomodoro, compact: model.layout == .floating)
                     case .todo: TodoPane(store: model.todos, opensComposer: $model.opensTodoComposer)
+                    case .teleprompter: EmptyView()
                     }
                 }
             }
@@ -905,7 +907,7 @@ struct ActivityButtons: View {
     }
 }
 
-private extension View {
+extension View {
     func glassRim<S: InsettableShape>(_ shape: S, tint: Color, intensity: Double = 1) -> some View {
         overlay {
             shape.strokeBorder(
@@ -946,7 +948,7 @@ private extension View {
     }
 }
 
-private struct GlassAction: ButtonStyle {
+struct GlassAction: ButtonStyle {
     var tint: Color = .white
     var prominent = false
     @Environment(\.isEnabled) private var isEnabled

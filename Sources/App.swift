@@ -30,6 +30,7 @@ struct Sela {
 @MainActor
 final class NotchDelegate: NSObject, NSApplicationDelegate {
     private let model = NotchModel()
+    private let teleprompter = Teleprompter()
     private var panel: NotchPanel?
     private var status: NSStatusItem?
 
@@ -46,6 +47,7 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
         edit.submenu = editMenu
         NSApplication.shared.mainMenu = mainMenu
 
+        model.openTeleprompter = { [weak self] in self?.openTeleprompter() }
         let panel = NotchPanel(model: model)
         self.panel = panel
 
@@ -56,6 +58,9 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
         let show = NSMenuItem(title: "Open Sela", action: #selector(openPanel), keyEquivalent: "")
         show.target = self
         menu.addItem(show)
+        let read = NSMenuItem(title: "Teleprompter…", action: #selector(openTeleprompter), keyEquivalent: "")
+        read.target = self
+        menu.addItem(read)
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
@@ -105,14 +110,23 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openPanel() { panel?.open() }
 
+    @objc private func openTeleprompter() {
+        model.collapse()
+        teleprompter.open()
+    }
+
     @objc private func openSettings() {
         model.showSettings = true
         panel?.open()
     }
 
-    @objc private func reposition() { panel?.layoutPanel(animated: false) }
+    @objc private func reposition() {
+        panel?.layoutPanel(animated: false)
+        teleprompter.reposition()
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
+        teleprompter.close()
         model.notes.save()
         model.stopCodexMonitoring()
     }
@@ -120,7 +134,7 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
     @objc private func woke() {
         model.pomodoro.reconcile()
         model.refresh()
-        panel?.layoutPanel(animated: false)
+        reposition()
     }
 
     @objc private func spaceChanged() {
