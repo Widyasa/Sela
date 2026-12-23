@@ -5,3 +5,4 @@ xcuserdata/
 *.xcuserstate
 *.app
 *.dmg
+/Signing.local.xcconfig

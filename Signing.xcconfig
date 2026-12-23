@@ -1,0 +1,3 @@
+// Fresh checkouts build ad hoc. For local updates, pin a Keychain identity in the ignored file.
+CODE_SIGN_IDENTITY = -
+#include? "Signing.local.xcconfig"

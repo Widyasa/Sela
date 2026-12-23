@@ -82,11 +82,47 @@ struct FigCraftIcon: View {
     }
 }
 
+struct NotchOutline: InsettableShape {
+    let bottomRadius: CGFloat
+    private(set) var insetAmount: CGFloat = 0
+
+    static func shoulderWidth(for height: CGFloat) -> CGFloat {
+        min(16, height / 4)
+    }
+
+    func inset(by amount: CGFloat) -> Self {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let shoulder = min(Self.shoulderWidth(for: rect.height), rect.width / 4)
+        let upper = shoulder + insetAmount
+        let left = rect.minX + upper
+        let right = rect.maxX - upper
+        let top = rect.minY - insetAmount
+        let bottom = rect.maxY - insetAmount
+        let lower = min(bottomRadius - insetAmount, (right - left) / 2, bottom - top - upper)
+        guard lower > 0 else { return Path() }
+
+        // The fill closes across the screen edge. Leave the rim open between the two shoulders.
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: top))
+        path.addArc(tangent1End: CGPoint(x: left, y: top), tangent2End: CGPoint(x: left, y: bottom), radius: upper)
+        path.addArc(tangent1End: CGPoint(x: left, y: bottom), tangent2End: CGPoint(x: right, y: bottom), radius: lower)
+        path.addArc(tangent1End: CGPoint(x: right, y: bottom), tangent2End: CGPoint(x: right, y: top), radius: lower)
+        path.addArc(tangent1End: CGPoint(x: right, y: top), tangent2End: CGPoint(x: rect.maxX, y: top), radius: upper)
+        return path
+    }
+}
+
 @MainActor
 struct NotchView: View {
     private enum SettingsSection: String, CaseIterable { case layout = "Layout", music = "Music", general = "General" }
     @ObservedObject private var model: NotchModel
     @ObservedObject private var music: MusicLibrary
+    @ObservedObject private var calendar: NotchCalendar
     @State private var settingsSection = SettingsSection.layout
     @State private var openLyricsOnSelect = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -94,15 +130,16 @@ struct NotchView: View {
     init(model: NotchModel) {
         self.model = model
         self.music = model.music
+        self.calendar = model.calendar
     }
 
     var body: some View {
         GeometryReader { geometry in
-            let floatingDock = model.expanded && model.layout == .floating
-            let surfaceHeight = max(0, geometry.size.height - (floatingDock ? 60 : 0))
+            // Reserve the floating dock's space gradually as the window opens and closes.
+            let expansion = min(1, max(0, geometry.size.height - model.topInset) / max(1, model.expandedSize.height - model.topInset))
+            let surfaceHeight = max(0, geometry.size.height - (model.layout == .floating ? 60 * expansion : 0))
             let radius = min(38, 8 + max(0, surfaceHeight - model.topInset) / 5)
-            let outline = UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: radius,
-                                                 bottomTrailingRadius: radius, topTrailingRadius: 0)
+            let outline = NotchOutline(bottomRadius: radius)
             ZStack(alignment: .top) {
                 outline.fill(.black)
                     .glassRim(outline, tint: .white, intensity: model.expanded ? 0.65 : 0.23)
@@ -285,7 +322,7 @@ struct NotchView: View {
                     codexBadge(status, iconOnly: music.playingTrack != nil)
                 }
                 Text(model.showSettings ? "Settings" : model.tab == .dashboard
-                     ? Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide)) : model.tab.title)
+                     ? calendar.today.formatted(.dateTime.weekday(.wide).day().month(.wide)) : model.tab.title)
                     .font(editorialFont(model.layout == .floating ? 19 : 23, relativeTo: .title2))
                     .tracking(-0.55)
                     .accessibilityAddTraits(.isHeader)
@@ -308,7 +345,7 @@ struct NotchView: View {
                 } else {
                     switch model.tab {
                     case .dashboard:
-                        DashboardPane(music: music, calendar: model.calendar, history: model.clipboard,
+                        DashboardPane(music: music, calendar: calendar, history: model.clipboard,
                                       notes: model.notes, timer: model.pomodoro, todos: model.todos,
                                       widgets: model.visibleWidgets.filter { !model.floatingWidgets.contains($0) },
                                       compact: model.layout == .floating, choose: model.choose,
@@ -317,7 +354,7 @@ struct NotchView: View {
                     case .music:
                         MusicPane(library: music, compact: model.layout == .floating, startsWithLyrics: openLyricsOnSelect,
                                   openSetup: { openSettings(section: .music) })
-                    case .calendar: CalendarPane(calendar: model.calendar, compact: model.layout == .floating)
+                    case .calendar: CalendarPane(calendar: calendar, compact: model.layout == .floating)
                     case .clock: timer
                     case .ai: ai
                     case .clipboard: ClipboardPane(history: model.clipboard)
@@ -1300,10 +1337,9 @@ private struct CalendarMonthGrid: View {
                 ForEach(Array(calendar.days.enumerated()), id: \.offset) { _, day in
                     if let day {
                         let selected = Calendar.current.isDate(day, inSameDayAs: calendar.selected)
-                        let today = Calendar.current.isDateInToday(day)
                         let hasEvents = !calendar.events(on: day).isEmpty
                         Button {
-                            calendar.selected = day
+                            calendar.select(day)
                         } label: {
                             ZStack(alignment: .bottom) {
                                 if selected { Circle().fill(calendarTint).frame(width: dayHeight, height: dayHeight) }
@@ -1315,7 +1351,7 @@ private struct CalendarMonthGrid: View {
                                 }
                             }
                             .frame(maxWidth: .infinity).frame(height: dayHeight)
-                            .foregroundStyle(selected ? .black : today ? calendarTint : .white)
+                            .foregroundStyle(dayColor(day, selected: selected))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1327,6 +1363,14 @@ private struct CalendarMonthGrid: View {
                 }
             }
         }
+    }
+
+    private func dayColor(_ day: Date, selected: Bool) -> Color {
+        if selected { return .black }
+        let systemCalendar = Calendar.current
+        if systemCalendar.isDate(day, inSameDayAs: calendar.today) { return calendarTint }
+        let weekday = systemCalendar.component(.weekday, from: day)
+        return weekday == 1 || weekday == 7 ? Color(white: 0.68) : .white
     }
 
     private func monthButton(_ symbol: String, _ label: String, _ offset: Int) -> some View {

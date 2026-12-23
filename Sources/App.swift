@@ -132,6 +132,7 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func woke() {
+        model.calendar.update()
         model.pomodoro.reconcile()
         model.refresh()
         reposition()
@@ -348,13 +349,14 @@ final class NotchPanel: NSPanel {
         let compactLayout = model.compactLayout
         let size = model.expanded ? expandedSize : NSSize(width: compactLayout.width, height: height)
         let leftOffset = model.expanded ? size.width / 2 : centerWidth / 2 + compactLayout.leftWingWidth
-        let rect = NSRect(x: midpoint - leftOffset, y: screen.frame.maxY - size.height,
-                          width: size.width, height: size.height)
+        let island = NSRect(x: midpoint - leftOffset, y: screen.frame.maxY - size.height,
+                            width: size.width, height: size.height)
+        let rect = island.insetBy(dx: -NotchOutline.shoulderWidth(for: size.height), dy: 0)
         layoutBackdrop(on: screen)
         layoutFloatingShelf(on: screen)
         if !animated { activityTargetFrame = nil }
         guard targetFrame != rect || (!animated && frame != rect) else {
-            layoutActivities(along: rect, height: height, animated: false)
+            layoutActivities(along: island, height: height, animated: false)
             return
         }
         targetFrame = rect
@@ -363,11 +365,11 @@ final class NotchPanel: NSPanel {
                 context.duration = model.expanded ? 0.18 : 0.16
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 animator().setFrame(rect, display: true)
-                layoutActivities(along: rect, height: height, animated: true)
+                layoutActivities(along: island, height: height, animated: true)
             }
         } else {
             setFrame(rect, display: true)
-            layoutActivities(along: rect, height: height, animated: false)
+            layoutActivities(along: island, height: height, animated: false)
         }
     }
 

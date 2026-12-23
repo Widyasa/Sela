@@ -313,6 +313,7 @@ final class NotchModel: NSObject, ObservableObject {
     func expand(pinned: Bool = false) {
         if pinned { self.pinned = true }
         guard !expanded else { return }
+        calendar.syncDay(resetSelection: true)
         chosenTab = tab
         expanded = true
         geometryChanged?()

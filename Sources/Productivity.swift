@@ -13,8 +13,8 @@ final class NotchCalendar: NSObject, ObservableObject {
         let allDay: Bool
     }
 
-    @Published var month = Calendar.current.dateInterval(of: .month, for: .now)?.start ?? .now
-    @Published var selected = Calendar.current.startOfDay(for: .now)
+    @Published private(set) var today: Date
+    @Published private(set) var selected: Date
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var access = EKEventStore.authorizationStatus(for: .event)
     @Published private(set) var message: String?
@@ -23,12 +23,22 @@ final class NotchCalendar: NSObject, ObservableObject {
     private let loader = CalendarEventLoader()
     private var updateTask: Task<Void, Never>?
 
-    override init() {
+    init(now: Date = .now) {
+        let day = Calendar.current.startOfDay(for: now)
+        today = day
+        selected = day
         super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(calendarChanged), name: .EKEventStoreChanged, object: nil)
+        let changes: [Notification.Name] = [.EKEventStoreChanged, .NSCalendarDayChanged,
+                                            .NSSystemTimeZoneDidChange, .NSSystemClockDidChange]
+        for name in changes {
+            NotificationCenter.default.addObserver(self, selector: #selector(calendarChanged), name: name, object: nil)
+        }
     }
 
     var canRead: Bool { access == .fullAccess }
+    private var monthInterval: DateInterval? { Calendar.current.dateInterval(of: .month, for: selected) }
+    var month: Date { monthInterval?.start ?? selected }
+
     var headings: [String] {
         let calendar = Calendar.current
         let names = calendar.veryShortStandaloneWeekdaySymbols
@@ -37,6 +47,7 @@ final class NotchCalendar: NSObject, ObservableObject {
 
     var days: [Date?] {
         let calendar = Calendar.current
+        let month = self.month
         guard let interval = calendar.range(of: .day, in: .month, for: month) else { return [] }
         let first = (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
         return Array(repeating: nil, count: first) + interval.map {
@@ -96,10 +107,28 @@ final class NotchCalendar: NSObject, ObservableObject {
         }
     }
 
+    func syncDay(at now: Date = .now, resetSelection: Bool = false) {
+        let day = Calendar.current.startOfDay(for: now)
+        guard day != today || resetSelection else { return }
+        if today != day { today = day }
+        select(day)
+    }
+
+    func select(_ day: Date) {
+        guard selected != day else { return }
+        if !Calendar.current.isDate(day, equalTo: selected, toGranularity: .month) {
+            updateTask?.cancel()
+            if !entries.isEmpty { entries = [] }
+            if loading { loading = false }
+        }
+        selected = day
+    }
+
     func update() {
+        syncDay()
         updateAuthorization()
         updateTask?.cancel()
-        guard canRead, let range = Calendar.current.dateInterval(of: .month, for: month) else {
+        guard canRead, let range = monthInterval else {
             if !entries.isEmpty { entries = [] }
             if loading { loading = false }
             return
@@ -114,11 +143,9 @@ final class NotchCalendar: NSObject, ObservableObject {
     }
 
     func changeMonth(_ offset: Int) {
-        guard let next = Calendar.current.date(byAdding: .month, value: offset, to: month) else { return }
-        month = next
-        selected = Calendar.current.isDate(.now, equalTo: month, toGranularity: .month)
-            ? Calendar.current.startOfDay(for: .now) : month
-        if !entries.isEmpty { entries = [] }
+        let calendar = Calendar.current
+        guard let next = calendar.date(byAdding: .month, value: offset, to: month) else { return }
+        select(calendar.isDate(today, equalTo: next, toGranularity: .month) ? today : next)
         update()
     }
 

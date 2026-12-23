@@ -10,11 +10,11 @@ Butuh Mac dengan Apple silicon dan macOS 14 Sonoma atau lebih baru.
 2. Buka DMG, lalu seret `Sela.app` ke folder **Applications**. Jika sedang memperbarui Sela, tutup app lama lewat menu bar sebelum menggantinya.
 3. Buka **Applications → Sela**. Setelah berjalan, Sela tampil di menu bar. Kamu bisa mengeluarkan disk image dari Finder.
 
-Build ini belum dinotariskan oleh Apple. Jika macOS menolak membukanya dan kamu memercayai sumber unduhannya, buka **System Settings → Privacy & Security → Open Anyway** setelah mencoba membuka Sela. [Panduan Apple](https://support.apple.com/en-us/102445)
+DMG di GitHub memakai tanda tangan ad hoc dan belum dinotariskan oleh Apple. Saat memperbarui Sela, macOS bisa meminta izin Kalender lagi. Jika macOS menolak membukanya dan kamu memercayai sumber unduhannya, buka **System Settings → Privacy & Security → Open Anyway** setelah mencoba membuka Sela. [Panduan Apple](https://support.apple.com/en-us/102445)
 
 ## Build dari source
 
-Clone repo, buka `MacNotch.xcodeproj` di Xcode, lalu pilih scheme **MacNotch** dan tujuan **My Mac**. Build rilis ini diverifikasi dengan Xcode 27.2. Untuk build Release dari Terminal, jalankan perintah berikut di root repo.
+Clone repo, buka `MacNotch.xcodeproj` di Xcode, lalu pilih scheme **MacNotch** dan tujuan **My Mac**. Build rilis ini diverifikasi dengan Xcode 27.3. Untuk build Release dari Terminal, jalankan perintah berikut di root repo.
 
 ```sh
 git clone https://github.com/Widyasa/Sela.git
@@ -25,6 +25,17 @@ xcodebuild -project MacNotch.xcodeproj -scheme MacNotch \
 ```
 
 Hasil build ada di `build/Build/Products/Release/Sela.app`.
+
+### Menjaga izin saat memperbarui build lokal
+
+Jika kamu rutin membangun Sela di Mac yang sama, gunakan satu identitas penandatanganan di Keychain untuk setiap build. Jalankan `security find-identity -p codesigning` untuk melihat identitas yang tersedia. Buat `Signing.local.xcconfig` di samping `Signing.xcconfig`, lalu ganti `FINGERPRINT` dengan 40 karakter yang tercantum di sebelah nama sertifikat pilihanmu.
+
+```xcconfig
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = FINGERPRINT
+```
+
+Xcode membaca file lokal ini untuk Debug dan Release. Git mengabaikannya. Saat pertama beralih, klik **Connect Calendar** dan beri izin di macOS. Untuk pembaruan berikutnya, gunakan kembali identitas yang sama dan pertahankan ID aplikasi. Mengganti build lokal dengan DMG publik dapat memicu permintaan izin lagi. [Cara macOS mengenali aplikasi](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
 
 ## Panel
 
@@ -44,7 +55,7 @@ Saat dibuka pertama kali dari Applications, Sela mendaftarkan diri agar muncul k
 - **Hook Cursor, Codex, dan Claude Code** — Pilih AI → Set up local hooks dan tambahkan penyedia yang dipakai. Pengaturan yang ada dipertahankan dan tersimpan salinan cadangan sebelum perubahan pertama. Mulai sesi baru setelah memasang. Codex dapat meminta review dan persetujuan hook. Jika Sela.app dipindahkan, jalankan pemasangan ulang agar path hook sesuai.
 - **Apple Music dan Spotify** — Saat Music menjadi aktivitas utama, island menampilkan cover dan indikator pemutaran. Di **Settings → Music**, pilih dan sambungkan pemutar untuk mengaktifkan kontrol playback dan membaca cover. macOS akan meminta Automation jika diperlukan. Saat artwork Apple Music belum tersedia dari pemutar, Sela mencari judul, artis, dan album di katalog Apple untuk memuat cover yang cocok. Tab Music menampilkan lirik dari LRCLIB dan menyinkronkannya jika tersedia timestamp.
 - **YouTube Music** — Pilih YouTube Music di tab Music, lalu klik Set up Chrome. Finder akan menampilkan folder ChromeMusic. Di chrome://extensions, aktifkan Developer mode dan pilih Load unpacked untuk folder tersebut. Buka ulang music.youtube.com atau web app-nya. Jika Sela.app dipindahkan, jalankan Set up Chrome lagi untuk memperbarui path.
-- **Calendar** — Klik Connect Calendar untuk menampilkan agenda macOS. Pilih tanggal pada grid untuk melihat agenda hari itu.
+- **Calendar** — Klik Connect Calendar untuk menampilkan agenda macOS. Sela otomatis memilih hari ini saat panel dibuka atau hari berganti. Klik tanggal lain untuk melihat agendanya. Angka Sabtu dan Minggu tampil abu-abu.
 - **Clipboard** — Aktifkan Clipboard history, lalu salin teks, link atau screenshot ke clipboard. Gunakan filter atau pencarian, lalu klik hasil untuk menyalin kembali. Riwayat menyimpan hingga 50 item selama 24 jam dan hingga 20 item yang dipin sampai dilepas atau dihapus. Saat aktif, app mengecek clipboard setiap 125 ms. Salinan yang langsung tertimpa sebelum sempat dibaca masih bisa terlewat. Untuk langsung menyalin screenshot area, gunakan Control–Shift–Command–4.
 - **Files** — Drag file ke notch untuk membuka rak. Drag kartu ke tujuan untuk mengirim salinan, atau gunakan aksi Finder dan menu Share macOS. Tombol hapus di rak hanya menghapus referensi atau salinan yang dibuat app.
 - **Notes** — Buat dan cari catatan teks langsung dari notch. Catatan disimpan otomatis di Mac.

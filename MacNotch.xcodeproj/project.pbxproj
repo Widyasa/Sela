@@ -46,7 +46,7 @@
         };
         A00000000000000000000005 = {
             isa = PBXGroup;
-            children = (A00000000000000000000007, A00000000000000000000019, A00000000000000000000033, A00000000000000000000039, A00000000000000000000043, A00000000000000000000006);
+            children = (A00000000000000000000007, A00000000000000000000019, A00000000000000000000033, A00000000000000000000039, A00000000000000000000043, A00000000000000000000047, A00000000000000000000006);
             sourceTree = "<group>";
         };
         A00000000000000000000006 = {
@@ -93,9 +93,9 @@
         A0000000000000000000000C = {
             isa = XCBuildConfiguration;
             name = Debug;
+            baseConfigurationReference = A00000000000000000000047;
             buildSettings = {
                 CODE_SIGN_ENTITLEMENTS = Sela.entitlements;
-                CODE_SIGN_IDENTITY = "-";
                 INFOPLIST_FILE = Info.plist;
                 PRODUCT_BUNDLE_IDENTIFIER = dev.widyasa.macnotch;
                 PRODUCT_NAME = Sela;
@@ -104,9 +104,10 @@
         A0000000000000000000000D = {
             isa = XCBuildConfiguration;
             name = Release;
+            baseConfigurationReference = A00000000000000000000047;
             buildSettings = {
                 CODE_SIGN_ENTITLEMENTS = Sela.entitlements;
-                CODE_SIGN_IDENTITY = "-";
+                CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
                 INFOPLIST_FILE = Info.plist;
                 PRODUCT_BUNDLE_IDENTIFIER = dev.widyasa.macnotch;
                 PRODUCT_NAME = Sela;
@@ -147,6 +148,7 @@
         A00000000000000000000042 = { isa = PBXBuildFile; fileRef = A00000000000000000000041; };
         A00000000000000000000045 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Teleprompter.swift; sourceTree = "<group>"; };
         A00000000000000000000046 = { isa = PBXBuildFile; fileRef = A00000000000000000000045; };
+        A00000000000000000000047 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
     };
     rootObject = A00000000000000000000001;
 }
