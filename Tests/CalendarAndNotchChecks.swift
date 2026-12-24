@@ -10,6 +10,7 @@ enum CalendarAndNotchChecks {
     static func main() {
         checkSelection()
         checkOutline()
+        checkLayouts()
         print("Calendar and notch checks passed.")
     }
 
@@ -36,19 +37,41 @@ enum CalendarAndNotchChecks {
     }
 
     private static func checkOutline() {
-        for (width, height, radius) in [(197.0, 32.0, 8.0), (560, 267, 38), (764, 474, 38)] {
+        let compact = CGSize(width: 197, height: 32)
+        let expanded = CGSize(width: 764, height: 486)
+        var outline = NotchOutline(size: compact)
+        let start = outline.animatableData
+        let delta = NotchOutline(size: expanded).animatableData - start
+        for step in 0...20 {
+            var progress = delta
+            progress.scale(by: Double(step) / 20)
+            outline.animatableData = start + progress
+            let height = outline.size.height
             let shoulder = NotchOutline.shoulderWidth(for: height)
-            let rect = CGRect(x: 0, y: 0, width: width + 2 * shoulder, height: height)
-            let outline = NotchOutline(bottomRadius: radius)
-            for inset in [0.0, 0.4] {
-                let path = outline.inset(by: inset).path(in: rect)
-                path.forEach { element in
-                    if case .closeSubpath = element { preconditionFailure("Rim must stay open at the screen edge") }
-                }
-                for x in [shoulder * 0.8, rect.width - shoulder * 0.8] {
-                    precondition(path.contains(CGPoint(x: x, y: 1)))
-                    precondition(!path.contains(CGPoint(x: x, y: height / 2)))
-                }
+            let rect = CGRect(x: 0, y: 0, width: outline.size.width + 2 * shoulder, height: height)
+            let path = outline.path(in: rect)
+            let bounds = path.boundingRect
+            precondition(abs(bounds.minX - rect.minX) < 0.001 && abs(bounds.maxX - rect.maxX) < 0.001)
+            precondition(abs(bounds.minY - rect.minY) < 0.001 && abs(bounds.maxY - rect.maxY) < 0.001)
+            precondition(path.contains(CGPoint(x: rect.midX, y: rect.maxY - 1)))
+            for x in [shoulder * 0.8, rect.width - shoulder * 0.8] {
+                precondition(path.contains(CGPoint(x: x, y: 1)))
+                precondition(!path.contains(CGPoint(x: x, y: height / 2)))
+            }
+        }
+        let shifted = NotchOutline(size: compact, shift: 14)
+        let canvas = CGRect(origin: .zero, size: expanded)
+        precondition(shifted.path(in: canvas).boundingRect.midX == canvas.midX - 14)
+    }
+
+    private static func checkLayouts() {
+        for screen in [CGSize(width: 1280, height: 670), CGSize(width: 1512, height: 950)] {
+            let dashboard = SelaLayout.floating.expandedSize(for: .dashboard, topInset: 32, available: screen)
+            for feature in [NotchFeature.clipboard, .files, .notes, .todo] {
+                let panel = SelaLayout.floating.expandedSize(for: feature, topInset: 32, available: screen)
+                precondition(panel.width > dashboard.width && panel.height > dashboard.height)
+                precondition(panel.width + 2 * NotchOutline.shoulderWidth(for: panel.height) <= screen.width)
+                precondition(panel.height <= screen.height)
             }
         }
     }

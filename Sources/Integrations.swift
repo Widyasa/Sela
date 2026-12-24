@@ -27,6 +27,14 @@ enum SelaLayout: String, CaseIterable {
     case floating, integrated
 
     var title: String { self == .floating ? "Floating" : "All in Notch" }
+
+    func expandedSize(for tab: NotchFeature, topInset: CGFloat, available: CGSize) -> CGSize {
+        let workspace = [NotchFeature.clipboard, .files, .todo, .notes].contains(tab)
+        let width: CGFloat = self == .integrated ? 764 : workspace ? 820 : 560
+        let height: CGFloat = self == .integrated ? 454 : workspace ? 526 : 300
+        return CGSize(width: min(width, available.width - 72),
+                      height: min(topInset + height, available.height * 0.78))
+    }
 }
 
 struct ClockReading: Equatable, Sendable {
@@ -94,6 +102,9 @@ final class NotchModel: NSObject, ObservableObject {
             UserDefaults.standard.set(layout.rawValue, forKey: "selaLayout")
             geometryChanged?()
         }
+    }
+    @Published var showsFloatingFiles = UserDefaults.standard.object(forKey: "floatingFiles") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showsFloatingFiles, forKey: "floatingFiles") }
     }
     @Published var draggingFiles = false
     @Published var iconsOnLeft = UserDefaults.standard.object(forKey: "iconsOnLeft") as? Bool ?? true {
@@ -296,13 +307,13 @@ final class NotchModel: NSObject, ObservableObject {
 
     var floatingWidgets: [NotchFeature] {
         guard layout == .floating else { return [] }
-        return visibleWidgets.filter { $0 == .clipboard || $0 == .todo }
+        var widgets = visibleWidgets.filter { $0 == .clipboard || $0 == .todo }
+        if showsFloatingFiles, enabledTabs.contains(.files) { widgets.append(.files) }
+        return widgets
     }
 
     var shelfWidgets: [NotchFeature] {
-        guard layout == .floating, !showSettings else { return [] }
-        if tab == .clipboard { return [.clipboard] }
-        return tab == .dashboard ? floatingWidgets : []
+        !showSettings && tab == .dashboard ? floatingWidgets : []
     }
 
     var tab: NotchFeature {

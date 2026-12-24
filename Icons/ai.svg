@@ -1,1 +1,18 @@
-<svg width="18.55" height="18.55" viewBox="0 0 18.55 18.55" fill="none" xmlns="http://www.w3.org/2000/svg"><g><path transform="matrix(1 0 0 1 0.775 0.775)" d="M8.5 0C9.067 3.967 11.9 6.8 17 8.5C11.9 9.633 9.067 12.467 8.5 17C7.367 12.467 4.533 9.633 0 8.5C4.533 7.367 7.367 4.533 8.5 0Z" fill="none" stroke="#DB34F2" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></g></svg>
+<!-- @license lucide-static v1.96.0 - ISC -->
+<svg
+  class="lucide lucide-sparkles"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" />
+  <path d="M20 2v4" />
+  <path d="M22 4h-4" />
+  <circle cx="4" cy="20" r="2" />
+</svg>

@@ -19,7 +19,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.5.1</string>
+	<string>0.6.0</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -32,7 +32,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>15</string>
+	<string>16</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
@@ -41,5 +41,7 @@
 	<string>Sela reads playback and sends controls to the music player you connect.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Sela shows events from your calendar in its agenda.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Sela syncs your existing and new to-dos with a dedicated Sela list in Reminders. Edits, completions and deletions sync both ways.</string>
 </dict>
 </plist>

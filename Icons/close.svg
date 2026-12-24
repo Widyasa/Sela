@@ -1,1 +1,15 @@
-<svg width="11.35" height="6.45" viewBox="0 0 11.35 6.45" fill="none" xmlns="http://www.w3.org/2000/svg"><g><path transform="matrix(1 0 0 1 0.775 0.775)" d="M0 4.9L4.9 0L9.8 4.9" fill="none" stroke="#E4E7ED" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></g></svg>
+<!-- @license lucide-static v1.96.0 - ISC -->
+<svg
+  class="lucide lucide-chevron-up"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="m18 15-6-6-6 6" />
+</svg>

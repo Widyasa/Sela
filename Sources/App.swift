@@ -53,7 +53,11 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
 
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.status = status
-        status.button?.image = NSImage(systemSymbolName: "capsule.tophalf.filled", accessibilityDescription: "Sela")
+        let icon = LucideIcon.image(named: "sela")?.copy() as? NSImage
+        icon?.isTemplate = true
+        icon?.size = NSSize(width: 18, height: 18)
+        icon?.accessibilityDescription = "Sela"
+        status.button?.image = icon
         let menu = NSMenu()
         let show = NSMenuItem(title: "Open Sela", action: #selector(openPanel), keyEquivalent: "")
         show.target = self
@@ -147,8 +151,13 @@ final class NotchDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 private final class HoverView<Content: View>: NSHostingView<Content> {
     var hoverChanged: ((Bool) -> Void)?
+    var hoverRegion: (() -> NSRect?)?
     var dragChanged: ((Bool) -> Void)?
-    var dropFiles: ((NSPasteboard) -> Bool)?
+    var dropFiles: ((NSPasteboard) -> Bool)? {
+        didSet {
+            registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+        }
+    }
     private var inside = false
 
     required init(rootView: Content) {
@@ -163,8 +172,11 @@ private final class HoverView<Content: View>: NSHostingView<Content> {
     required init?(coder: NSCoder) { fatalError("Use init(rootView:)") }
 
     private func updateHover(_ event: NSEvent) {
-        let location = convert(event.locationInWindow, from: nil)
-        updateHover(bounds.contains(location))
+        if let region = hoverRegion?(), let window {
+            updateHover(region.contains(window.convertPoint(toScreen: event.locationInWindow)))
+        } else {
+            updateHover(bounds.contains(convert(event.locationInWindow, from: nil)))
+        }
     }
 
     private func updateHover(_ newValue: Bool) {
@@ -191,6 +203,17 @@ private final class HoverView<Content: View>: NSHostingView<Content> {
     }
 }
 
+private final class ShelfPanel: NSPanel {
+    var onResignKey: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func resignKey() {
+        super.resignKey()
+        onResignKey?()
+    }
+}
+
 @MainActor
 final class NotchPanel: NSPanel {
     private let model: NotchModel
@@ -198,8 +221,9 @@ final class NotchPanel: NSPanel {
                                         backing: .buffered, defer: false)
     private var hoverTask: Task<Void, Never>?
     private var targetFrame = NSRect.zero
+    private var shrinkTask: Task<Void, Never>?
     private var activityTargetFrame: NSRect?
-    private var floatingShelf: NSPanel?
+    private var floatingShelf: ShelfPanel?
     private var backdrop: NSPanel?
 
     init(model: NotchModel) {
@@ -240,7 +264,8 @@ final class NotchPanel: NSPanel {
 
         let hosting = HoverView(rootView: NotchView(model: model))
         hosting.sizingOptions = []
-        hosting.registerForDraggedTypes([.fileURL] + NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) })
+        // During a collapse the transparent canvas is larger than the active notch.
+        hosting.hoverRegion = { [weak self] in self?.targetFrame }
         hosting.hoverChanged = { [weak self] inside in self?.hoverChanged(inside) }
         hosting.dragChanged = { [weak self] dragging in self?.dragChanged(dragging) }
         hosting.dropFiles = { [weak model] pasteboard in model?.shelf.accept(pasteboard) ?? false }
@@ -295,17 +320,21 @@ final class NotchPanel: NSPanel {
         hoverTask?.cancel()
         if inside, model.expanded { model.unpin() }
         guard !model.draggingFiles, inside != model.expanded else { return }
+        let moving = floatingShelf?.isVisible == true || shrinkTask != nil
+        let closeDelay: Duration = moving ? .milliseconds(780) : .milliseconds(150)
         hoverTask = Task { [weak self] in
             do {
-                let closeDelay: Duration = self?.floatingShelf?.isVisible == true ? .milliseconds(780) : .milliseconds(150)
                 try await Task.sleep(for: inside ? .milliseconds(35) : closeDelay)
             } catch { return }
             guard let self else { return }
             let pointer = NSEvent.mouseLocation
             if inside {
-                guard frame.contains(pointer) else { return }
+                guard targetFrame.contains(pointer) else { return }
                 model.expand()
-            } else if Self.shouldAutoCollapse(at: pointer, island: frame,
+            } else if (isKeyWindow && firstResponder is NSTextView) ||
+                        (floatingShelf?.isKeyWindow == true && floatingShelf?.firstResponder is NSTextView) {
+                return
+            } else if Self.shouldAutoCollapse(at: pointer, island: targetFrame,
                                              activities: activityPanel.isVisible ? activityPanel.frame : nil,
                                              shelf: floatingShelf?.isVisible == true ? floatingShelf?.frame : nil,
                                              pinned: model.pinned) {
@@ -339,10 +368,8 @@ final class NotchPanel: NSPanel {
         let menuHeight = screen.frame.maxY - screen.visibleFrame.maxY
         let height = screen.safeAreaInsets.top > 0 ? screen.safeAreaInsets.top : max(24, menuHeight)
         let centerWidth = physicalWidth > 0 ? physicalWidth + 12 : 112
-        // Keep the bottom tab bar under the pointer when switching tabs.
-        let floating = model.layout == .floating
-        let expandedSize = NSSize(width: min(floating ? 560 : 764, screen.frame.width - 32),
-                                  height: min(height + (floating ? 295 : 442), screen.visibleFrame.height * 0.69))
+        let expandedSize = model.layout.expandedSize(for: model.showSettings ? .dashboard : model.tab,
+                                                      topInset: height, available: screen.visibleFrame.size)
         if model.topInset != height { model.topInset = height }
         if model.notchWidth != centerWidth { model.notchWidth = centerWidth }
         if model.expandedSize != expandedSize { model.expandedSize = expandedSize }
@@ -352,30 +379,59 @@ final class NotchPanel: NSPanel {
         let island = NSRect(x: midpoint - leftOffset, y: screen.frame.maxY - size.height,
                             width: size.width, height: size.height)
         let rect = island.insetBy(dx: -NotchOutline.shoulderWidth(for: size.height), dy: 0)
-        layoutBackdrop(on: screen)
-        layoutFloatingShelf(on: screen)
+        let animate = animated && isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if model.opensTodoComposer, model.expanded { makeKey() }
+        layoutBackdrop(on: screen, animated: animate)
+        layoutFloatingShelf(on: screen, animated: animate)
         if !animated { activityTargetFrame = nil }
         guard targetFrame != rect || (!animated && frame != rect) else {
             layoutActivities(along: island, height: height, animated: false)
             return
         }
         targetFrame = rect
-        if animated, isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = model.expanded ? 0.18 : 0.16
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                animator().setFrame(rect, display: true)
-                layoutActivities(along: island, height: height, animated: true)
+        let duration = NotchOutline.duration(expanded: model.expanded)
+        shrinkTask?.cancel()
+        shrinkTask = nil
+        // Keep one stable canvas while SwiftUI animates the silhouette, then release the unused hit area.
+        if animate, frame.contains(rect), frame != rect {
+            shrinkTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(duration + 0.04)) } catch { return }
+                guard let self else { return }
+                setFrame(rect, display: true)
+                shrinkTask = nil
             }
         } else {
-            setFrame(rect, display: true)
-            layoutActivities(along: island, height: height, animated: false)
+            setFrame(rect, display: false)
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = model.expanded ? CAMediaTimingFunction(controlPoints: 0.24, 0.68, 0.32, 1)
+                                                    : CAMediaTimingFunction(name: .easeInEaseOut)
+            layoutActivities(along: island, height: height, animated: animate)
         }
     }
 
-    private func layoutBackdrop(on screen: NSScreen) {
+    private func show(_ panel: NSPanel?, visible: Bool, animated: Bool) {
+        guard let panel else { return }
+        let opacity: CGFloat = visible ? 1 : 0
+        guard panel.isVisible != visible || panel.alphaValue != opacity else { return }
+        if visible, !panel.isVisible {
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animated ? 0.16 : 0
+            panel.animator().alphaValue = opacity
+        } completionHandler: {
+            Task { @MainActor in
+                if !visible, panel.alphaValue == 0 { panel.orderOut(nil) }
+            }
+        }
+    }
+
+    private func layoutBackdrop(on screen: NSScreen, animated: Bool) {
         guard model.expanded else {
-            if backdrop?.isVisible == true { backdrop?.orderOut(nil) }
+            show(backdrop, visible: false, animated: animated)
             return
         }
         if backdrop == nil {
@@ -394,20 +450,24 @@ final class NotchPanel: NSPanel {
         }
         guard let backdrop else { return }
         if backdrop.frame != screen.frame { backdrop.setFrame(screen.frame, display: true) }
-        if !backdrop.isVisible { backdrop.orderFrontRegardless() }
+        show(backdrop, visible: true, animated: animated)
     }
 
-    private func layoutFloatingShelf(on screen: NSScreen) {
+    private func layoutFloatingShelf(on screen: NSScreen, animated: Bool) {
         guard model.expanded, !model.shelfWidgets.isEmpty else {
-            if floatingShelf?.isVisible == true { floatingShelf?.orderOut(nil) }
+            show(floatingShelf, visible: false, animated: animated)
             return
         }
-        let panel: NSPanel
+        let panel: ShelfPanel
         if let floatingShelf {
             panel = floatingShelf
         } else {
-            panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel = ShelfPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.title = "Sela Shelf"
+            panel.onResignKey = { [weak self] in
+                guard let self, !model.shelfWidgets.isEmpty else { return }
+                hoverChanged(false)
+            }
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.isFloatingPanel = true
@@ -420,6 +480,15 @@ final class NotchPanel: NSPanel {
             let hosting = HoverView(rootView: FloatingShelfView(model: model))
             hosting.sizingOptions = []
             hosting.hoverChanged = { [weak self] inside in self?.hoverChanged(inside) }
+            hosting.dragChanged = { [weak self, weak panel] dragging in
+                guard let self else { return }
+                model.draggingFiles = dragging
+                hoverChanged(dragging || panel?.frame.contains(NSEvent.mouseLocation) == true)
+            }
+            hosting.dropFiles = { [weak model] pasteboard in
+                guard let model, model.shelfWidgets.contains(.files) else { return false }
+                return model.shelf.accept(pasteboard)
+            }
             panel.contentView = hosting
             floatingShelf = panel
         }
@@ -428,7 +497,7 @@ final class NotchPanel: NSPanel {
         let height = min(260, max(178, bounds.height * 0.235))
         let target = NSRect(x: bounds.midX - width / 2, y: bounds.minY + 12, width: width, height: height)
         if panel.frame != target { panel.setFrame(target, display: true) }
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        show(panel, visible: true, animated: animated)
     }
 
     private func layoutActivities(along island: NSRect, height: CGFloat, animated: Bool) {

@@ -1,7 +1,6 @@
 import AppKit
 import Carbon
 import Combine
-import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -11,12 +10,21 @@ final class Teleprompter: ObservableObject {
     private static let speedKey = "teleprompterSpeed"
     private static let positionKey = "teleprompterPosition"
     private static let appearanceKey = "teleprompterAppearance"
+    static let widthRange = 400.0...960.0
+    static let heightRange = 220.0...550.0
+    static let speedRange = 10.0...120.0
 
     struct Appearance: Codable {
         var opacity = 1.0
         var width = 600.0
         var height = 250.0
         var textSize = 28.0
+    }
+
+    struct ReadingArea: Equatable {
+        let textHeight: CGFloat
+        let viewportHeight: CGFloat
+        var maxOffset: CGFloat { max(0, textHeight - viewportHeight + max(18, viewportHeight * 0.06)) }
     }
 
     private struct Position: Codable {
@@ -29,7 +37,7 @@ final class Teleprompter: ObservableObject {
     private var panel: TeleprompterPanel?
     private var shortcut: EventHotKeyRef?
     private var shortcutHandler: EventHandlerRef?
-    private var maxOffset: CGFloat?
+    private var readingArea: ReadingArea?
     private var previousTick: TimeInterval?
     private var position: Position?
     private var filePicker: NSOpenPanel?
@@ -64,7 +72,8 @@ final class Teleprompter: ObservableObject {
             position = try? JSONDecoder().decode(Position.self, from: data)
         }
         let savedSpeed = defaults.object(forKey: Self.speedKey) as? Double ?? 40
-        speed = savedSpeed.isFinite ? min(120, max(10, savedSpeed)) : 40
+        let range = Self.speedRange
+        speed = savedSpeed.isFinite ? min(range.upperBound, max(range.lowerBound, savedSpeed.rounded())) : 40
     }
 
     var hasDraft: Bool { draft.contains { !$0.isWhitespace } }
@@ -95,13 +104,14 @@ final class Teleprompter: ObservableObject {
     func toggleAppearance() { showsAppearance.toggle() }
 
     func reposition() {
+        guard panel != nil else { return }
         let savedScreen = position.flatMap { saved in
             NSScreen.screens.first { displayID($0) == saved.display }
         }
         guard let screen = savedScreen ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
                 ?? NSScreen.main else { return }
-        let size = panelSize(on: screen)
         let bounds = screen.visibleFrame
+        let size = panelSize(appearance, in: bounds)
         if savedScreen != nil, let position {
             let origin = CGPoint(x: bounds.minX + position.left * bounds.width,
                                  y: bounds.maxY - position.top * bounds.height - size.height)
@@ -120,7 +130,7 @@ final class Teleprompter: ObservableObject {
 
     func movePanel(to origin: CGPoint, pointer: CGPoint) {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? panel?.screen else { return }
-        let size = panelSize(on: screen)
+        let size = panelSize(appearance, in: screen.visibleFrame)
         // Move the child directly during the drag. Moving its parent also moves the child.
         let heightChange = size.height - (panel?.frame.height ?? size.height)
         placePanel(at: CGPoint(x: origin.x, y: origin.y - heightChange), size: size, on: screen,
@@ -150,9 +160,35 @@ final class Teleprompter: ObservableObject {
         panel.setFrame(frame, display: panel.isVisible)
     }
 
-    private func panelSize(on screen: NSScreen) -> CGSize {
-        CGSize(width: min(appearance.width, screen.visibleFrame.width - 32),
-               height: min(appearance.height + (isReading ? 0 : 85), screen.visibleFrame.height * 0.85))
+    private var editorExtraHeight: CGFloat { isReading ? 0 : 85 }
+
+    private func panelSize(_ size: Appearance, in bounds: CGRect) -> CGSize {
+        let width = min(max(size.width, Self.widthRange.lowerBound), Self.widthRange.upperBound)
+        let height = min(max(size.height, Self.heightRange.lowerBound), Self.heightRange.upperBound)
+        return CGSize(width: min(width, bounds.width - 32),
+                      height: min(height + editorExtraHeight, bounds.height * 0.85))
+    }
+
+    func resizedFrame(_ frame: CGRect, from start: CGPoint, to pointer: CGPoint, in bounds: CGRect) -> CGRect {
+        let left = start.x < frame.midX
+        let top = start.y > frame.midY
+        var proposed = appearance
+        proposed.width = frame.width + (pointer.x - start.x) * (left ? -1 : 1)
+        proposed.height = frame.height - editorExtraHeight + (pointer.y - start.y) * (top ? 1 : -1)
+        let size = panelSize(proposed, in: bounds)
+        let width = min(size.width, left ? frame.maxX - bounds.minX : bounds.maxX - frame.minX)
+        let height = min(size.height, top ? bounds.maxY - frame.minY : frame.maxY - bounds.minY)
+        return CGRect(x: left ? frame.maxX - width : frame.minX, y: top ? frame.minY : frame.maxY - height,
+                      width: width, height: height)
+    }
+
+    func saveResize() {
+        guard let panel else { return }
+        savePosition()
+        var updated = appearance
+        updated.width = panel.frame.width
+        updated.height = panel.frame.height - editorExtraHeight
+        appearance = updated
     }
 
     private func displayID(_ screen: NSScreen) -> UInt32 {
@@ -202,26 +238,28 @@ final class Teleprompter: ObservableObject {
     func startReading() {
         guard hasDraft else { return }
         reset()
-        maxOffset = nil
+        readingArea = nil
         isReading = true
         isPlaying = true
         reposition()
-        panel?.resignKey()
-        registerShortcut()
+        if let panel {
+            panel.resignKey()
+            registerShortcut()
+        }
     }
 
     func edit() {
         isReading = false
         isPlaying = false
         reset()
-        maxOffset = nil
+        readingArea = nil
         unregisterShortcut()
         reposition()
     }
 
     func togglePlayback() {
-        guard isReading, maxOffset != 0 else { return }
-        if !isPlaying, offset == maxOffset { reset() }
+        guard isReading, readingArea?.maxOffset != 0 else { return }
+        if !isPlaying, offset == readingArea?.maxOffset { reset() }
         isPlaying.toggle()
         previousTick = nil
     }
@@ -231,20 +269,32 @@ final class Teleprompter: ObservableObject {
         previousTick = nil
     }
 
-    func setScrollLimit(_ limit: CGFloat) {
-        maxOffset = limit
-        if offset >= limit {
-            offset = limit
-            if limit == 0 { isPlaying = false }
-        }
+    func adjustSpeed(by delta: Double) {
+        speed = min(Self.speedRange.upperBound, max(Self.speedRange.lowerBound, speed + delta))
     }
 
-    func tick() {
-        guard isPlaying, let maxOffset else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        defer { previousTick = now }
-        guard let previousTick else { return }
-        offset = min(maxOffset, offset + min(now - previousTick, 0.1) * speed)
+    func updateReadingArea(_ area: ReadingArea) {
+        // Keep the same passage in view when a resize reflows the script.
+        let previousHeight = readingArea?.textHeight ?? 0
+        readingArea = area
+        let scaled = previousHeight > 0 ? offset * area.textHeight / previousHeight : offset
+        offset = min(area.maxOffset, scaled)
+        if area.maxOffset == 0 { isPlaying = false }
+    }
+
+    func scroll(by points: CGFloat, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard isReading, !showsAppearance, let readingArea, points != 0 else { return }
+        offset = min(readingArea.maxOffset, max(0, offset + points))
+        // Let the speaker settle after the last wheel or trackpad event.
+        previousTick = now + 0.8
+    }
+
+    func tick(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard isPlaying, let maxOffset = readingArea?.maxOffset else { return }
+        let last = previousTick ?? now
+        guard now >= last else { return }
+        previousTick = now
+        offset = min(maxOffset, offset + min(now - last, 0.1) * speed)
         if offset >= maxOffset { isPlaying = false }
     }
 
@@ -257,6 +307,7 @@ final class Teleprompter: ObservableObject {
         let child = TeleprompterPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                       backing: .buffered, defer: false)
         configure(child, level: 2)
+        child.model = self
         // Keep the editor and reader in the excluded child window.
         child.sharingType = .none
         child.becomesKeyOnlyIfNeeded = true
@@ -317,8 +368,39 @@ final class Teleprompter: ObservableObject {
 }
 
 private final class TeleprompterPanel: NSPanel {
+    static let grip: CGFloat = 20
+    weak var model: Teleprompter?
+    private var resize: (frame: CGRect, pointer: CGPoint, bounds: CGRect)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        guard let model else { return super.sendEvent(event) }
+        switch event.type {
+        case .scrollWheel where model.isReading && !model.showsAppearance:
+            let unit = event.hasPreciseScrollingDeltas ? 1 : model.appearance.textSize + 7
+            model.scroll(by: -event.scrollingDeltaY * unit)
+        case .leftMouseDown:
+            resize = nil
+            let point = event.locationInWindow
+            guard min(point.x, frame.width - point.x) < Self.grip,
+                  min(point.y, frame.height - point.y) < Self.grip, let screen else {
+                return super.sendEvent(event)
+            }
+            resize = (frame, convertPoint(toScreen: point), screen.visibleFrame)
+        case .leftMouseDragged:
+            guard let resize else { return super.sendEvent(event) }
+            let next = model.resizedFrame(resize.frame, from: resize.pointer,
+                                          to: convertPoint(toScreen: event.locationInWindow), in: resize.bounds)
+            if frame != next { setFrame(next, display: true) }
+        case .leftMouseUp where resize != nil:
+            if frame.size != resize?.frame.size { model.saveResize() }
+            resize = nil
+        default:
+            super.sendEvent(event)
+        }
+    }
 }
 
 private struct TeleprompterView: View {
@@ -327,12 +409,13 @@ private struct TeleprompterView: View {
     private let tint = NotchFeature.teleprompter.accent
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 23)
+        let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)
         VStack(alignment: .leading, spacing: 9) {
             TeleprompterTitleBar(move: model.movePanel, save: model.savePosition,
                                  settings: model.toggleAppearance, close: model.close,
                                  showsSettings: model.showsAppearance)
                 .frame(height: 42)
+                .padding(.horizontal, 6)
 
             if model.showsAppearance {
                 appearanceSettings
@@ -349,35 +432,39 @@ private struct TeleprompterView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
         .background(Color(white: 0.018).opacity(model.appearance.opacity), in: shape)
-        .glassRim(shape, tint: tint, intensity: 0.82)
+        .overlay(alignment: .bottomTrailing) {
+            LucideIcon(name: "move-diagonal-2", size: 12)
+                .foregroundStyle(.white.opacity(0.48))
+                .padding(6)
+                .help("Drag any corner to resize")
+        }
         .preferredColorScheme(.dark)
         .onAppear { editing = !model.isReading }
     }
 
     private var readingControls: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             Button(action: model.togglePlayback) {
-                HStack(spacing: 5) {
-                    FigCraftIcon(name: model.isPlaying ? "pause" : "play", size: 10)
-                    Text(model.isPlaying ? "Pause" : "Resume")
-                }
-                .fixedSize()
+                LucideIcon(name: model.isPlaying ? "pause" : "play", size: 18)
+                    .frame(width: 38, height: 38)
+                    .glassControl(tint: tint, prominent: true)
             }
-            .buttonStyle(GlassAction(tint: tint, prominent: true))
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.isPlaying ? "Pause" : "Resume")
             .help(model.shortcutActive ? "Control–Shift–P" : "Pause or resume")
 
             Button(action: model.reset) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 28, height: 28)
+                LucideIcon(name: "rotate-ccw", size: 16)
+                    .frame(width: 36, height: 36)
                     .glassControl(tint: .white, prominent: false)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Reset scroll")
             .help("Go back to the beginning")
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
             speedControl
+            Spacer(minLength: 0)
             Button("Edit") {
                 model.edit()
                 editing = true
@@ -387,7 +474,6 @@ private struct TeleprompterView: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 6)
         .background(.white.opacity(0.04), in: Capsule())
-        .glassRim(Capsule(), tint: .white, intensity: 0.48)
     }
 
     private var editor: some View {
@@ -410,12 +496,11 @@ private struct TeleprompterView: View {
             }
             .padding(12)
             .background(.white.opacity(0.055), in: shape)
-            .glassRim(shape, tint: tint, intensity: 0.64)
 
             HStack(spacing: 9) {
                 Button(action: model.chooseScript) {
                     HStack(spacing: 5) {
-                        FigCraftIcon(name: "files", size: 12)
+                        LucideIcon(name: "files", size: 14)
                         Text("Import .txt")
                     }
                 }
@@ -435,21 +520,41 @@ private struct TeleprompterView: View {
     }
 
     private var speedControl: some View {
-        VStack(spacing: 1) {
-            HStack {
-                Text("Speed").foregroundStyle(.secondary)
-                Spacer(minLength: 5)
-                Text("\(Int(model.speed)) pt/s").monospacedDigit().foregroundStyle(tint)
+        HStack(spacing: 8) {
+            speedButton(-5)
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Speed").foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Text("\(Int(model.speed)) pt/s").monospacedDigit().foregroundStyle(tint)
+                }
+                .font(editorialFont(13, relativeTo: .callout))
+                .accessibilityHidden(true)
+                Slider(value: Binding(get: { model.speed }, set: { model.speed = $0.rounded() }),
+                       in: Teleprompter.speedRange) { Text("Scroll speed") }
+                    .labelsHidden()
+                    .controlSize(.regular)
+                    .tint(tint)
+                    .accessibilityValue("\(Int(model.speed)) points per second")
             }
-            .font(editorialFont(10, relativeTo: .caption2))
-            .accessibilityHidden(true)
-            Slider(value: $model.speed, in: 10...120) { Text("Scroll speed") }
-                .labelsHidden()
-                .controlSize(.mini)
-                .tint(tint)
-                .accessibilityValue("\(Int(model.speed)) points per second")
+            .frame(minWidth: 106, maxWidth: 220)
+            speedButton(5)
         }
-        .frame(width: 116)
+    }
+
+    private func speedButton(_ change: Double) -> some View {
+        let range = Teleprompter.speedRange
+        let label = change < 0 ? "Slow down" : "Speed up"
+        return Button { model.adjustSpeed(by: change) } label: {
+            LucideIcon(name: change < 0 ? "minus" : "plus", size: 19)
+                .frame(width: 38, height: 38)
+                .glassControl(tint: tint, prominent: true)
+        }
+        .buttonStyle(.plain)
+        .buttonRepeatBehavior(.enabled)
+        .disabled(model.speed == (change < 0 ? range.lowerBound : range.upperBound))
+        .accessibilityLabel(label)
+        .help(label + " by 5 pt/s")
     }
 
     private var appearanceSettings: some View {
@@ -458,19 +563,16 @@ private struct TeleprompterView: View {
             VStack(spacing: 7) {
                 appearanceSlider("Background opacity", value: $model.appearance.opacity,
                                  range: 0.15...1, display: "\(Int((model.appearance.opacity * 100).rounded()))%")
-                Divider()
                 appearanceSlider("Panel width", value: $model.appearance.width,
-                                 range: 400...960, display: "\(Int(model.appearance.width)) pt")
+                                 range: Teleprompter.widthRange, display: "\(Int(model.appearance.width)) pt")
                 appearanceSlider("Panel height", value: $model.appearance.height,
-                                 range: 220...550, display: "\(Int(model.appearance.height)) pt")
-                Divider()
+                                 range: Teleprompter.heightRange, display: "\(Int(model.appearance.height)) pt")
                 appearanceSlider("Text size", value: $model.appearance.textSize,
                                  range: 18...60, display: "\(Int(model.appearance.textSize)) pt")
             }
             .padding(12)
         }
         .background(.white.opacity(0.05), in: shape)
-        .glassRim(shape, tint: tint, intensity: 0.72)
     }
 
     private func appearanceSlider(_ title: String, value: Binding<Double>,
@@ -482,7 +584,7 @@ private struct TeleprompterView: View {
                 .accessibilityHidden(true)
             Slider(value: value, in: range) { Text(title) }
                 .labelsHidden()
-                .controlSize(.small)
+                .controlSize(.regular)
                 .tint(tint)
                 .accessibilityValue(display)
             Text(display)
@@ -497,6 +599,24 @@ private struct TeleprompterView: View {
 
 private final class TeleprompterHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        let side = TeleprompterPanel.grip
+        for left in [true, false] {
+            for top in [true, false] {
+                let corner = CGRect(x: left ? 0 : bounds.width - side, y: top == isFlipped ? 0 : bounds.height - side,
+                                    width: side, height: side)
+                if #available(macOS 15, *) {
+                    let position: NSCursor.FrameResizePosition = left ? (top ? .topLeft : .bottomLeft)
+                                                                     : (top ? .topRight : .bottomRight)
+                    addCursorRect(corner, cursor: .frameResize(position: position, directions: .all))
+                } else {
+                    addCursorRect(corner, cursor: .crosshair)
+                }
+            }
+        }
+    }
 }
 
 private struct TeleprompterTitleBar: NSViewRepresentable {
@@ -524,8 +644,8 @@ private struct TeleprompterTitleBar: NSViewRepresentable {
         private var grabOffset: CGPoint?
         private var dragged = false
 
-        let settingsButton = FirstClickButton(symbol: "slider.horizontal.3", title: "Teleprompter settings")
-        private let closeButton = FirstClickButton(symbol: "xmark", title: "Close Teleprompter")
+        let settingsButton = FirstClickButton(symbol: "settings", title: "Teleprompter settings")
+        private let closeButton = FirstClickButton(symbol: "x", title: "Close Teleprompter")
         private let titleLabel = NSTextField(labelWithString: "Teleprompter")
         private let dragIcon = NSImageView()
         private let tint = NSColor(NotchFeature.teleprompter.accent)
@@ -536,9 +656,9 @@ private struct TeleprompterTitleBar: NSViewRepresentable {
                 ?? .systemFont(ofSize: 18, weight: .semibold)
             titleLabel.textColor = .white
             titleLabel.toolTip = "Drag to move"
-            let icon = FigCraftIcon.image(named: "teleprompter")?.copy() as? NSImage
+            let icon = LucideIcon.image(named: "teleprompter")?.copy() as? NSImage
             icon?.isTemplate = true
-            dragIcon.image = icon ?? NSImage(systemSymbolName: "text.rectangle", accessibilityDescription: nil)
+            dragIcon.image = icon
             dragIcon.imageScaling = .scaleProportionallyDown
             dragIcon.contentTintColor = tint
             dragIcon.setAccessibilityElement(false)
@@ -616,20 +736,15 @@ private struct TeleprompterTitleBar: NSViewRepresentable {
 }
 
 private final class FirstClickButton: NSButton {
-    private let rim = CAGradientLayer()
-
     init(symbol: String, title: String) {
         super.init(frame: .zero)
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .semibold))
+        image = LucideIcon.image(named: symbol)?.copy() as? NSImage
+        image?.isTemplate = true
+        image?.size = NSSize(width: 17, height: 17)
         imagePosition = .imageOnly
         bezelStyle = .regularSquare
         isBordered = false
         wantsLayer = true
-        rim.startPoint = CGPoint(x: 0, y: 1)
-        rim.endPoint = CGPoint(x: 1, y: 0)
-        rim.borderWidth = 0.75
-        layer?.insertSublayer(rim, at: 0)
         setTint(.white, selected: false)
         toolTip = title
         setAccessibilityLabel(title)
@@ -639,17 +754,12 @@ private final class FirstClickButton: NSButton {
 
     override func layout() {
         super.layout()
-        let diameter = min(33, min(bounds.width, bounds.height))
-        rim.frame = CGRect(x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2,
-                           width: diameter, height: diameter)
-        rim.cornerRadius = diameter / 2
+        layer?.cornerRadius = min(bounds.width, bounds.height) / 2
     }
 
     func setTint(_ color: NSColor, selected: Bool) {
         contentTintColor = color
-        rim.colors = [color.withAlphaComponent(selected ? 0.25 : 0.095).cgColor,
-                      NSColor.white.withAlphaComponent(0.035).cgColor]
-        rim.borderColor = NSColor.white.withAlphaComponent(selected ? 0.32 : 0.19).cgColor
+        layer?.backgroundColor = color.withAlphaComponent(selected ? 0.22 : 0.075).cgColor
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -669,9 +779,10 @@ private struct TeleprompterReader: View {
                         .lineSpacing(7)
                         .frame(width: viewport.size.width, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
-                        .onGeometryChange(for: CGFloat.self) { geometry in
-                            max(0, geometry.size.height - viewportHeight + 18)
-                        } action: { model.setScrollLimit($0) }
+                        .padding(.top, viewportHeight * 0.06)
+                        .onGeometryChange(for: Teleprompter.ReadingArea.self) { geometry in
+                            Teleprompter.ReadingArea(textHeight: geometry.size.height, viewportHeight: viewportHeight)
+                        } action: { model.updateReadingArea($0) }
                         .offset(y: -model.offset)
                 }
                 .clipped()

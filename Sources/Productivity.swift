@@ -189,46 +189,110 @@ private enum NotchStorage {
 
 @MainActor
 final class LocalTodos: ObservableObject {
-    struct Item: Identifiable, Codable {
-        let id: UUID
+    struct Item: Identifiable, Codable, Equatable, Sendable {
+        enum Change: String, Codable { case new, title, due, done, deleted }
+
+        var id: UUID
         var title: String
         var due: Date?
         var done = false
+        var reminderID: String?
+        var changes: Set<Change>?
+
+        static func snapshot(_ reminder: EKReminder, id: UUID = UUID()) -> Item {
+            let due = reminder.dueDateComponents.flatMap { Calendar(identifier: .gregorian).date(from: $0) }
+            return Item(id: id, title: reminder.title ?? "", due: due,
+                        done: reminder.isCompleted, reminderID: reminder.calendarItemIdentifier)
+        }
 
         var isToday: Bool {
             guard let due else { return true }
             let today = Calendar.current
             return today.startOfDay(for: due) <= today.startOfDay(for: .now)
         }
+
+        var deleted: Bool { changes?.contains(.deleted) == true }
+
+        mutating func mark(_ change: Change) {
+            guard reminderID != nil else { return }
+            changes = (changes ?? []).union([change])
+        }
+
+        // Local edits win only for fields changed here since the last successful sync.
+        func merged(with remote: Item?) -> Item? {
+            guard !deleted else { return nil }
+            guard let remote else { return reminderID == nil || changes != nil ? self : nil }
+            let fields = changes ?? []
+            return Item(id: id, title: fields.contains(.title) ? title : remote.title,
+                        due: fields.contains(.due) ? due : remote.due,
+                        done: fields.contains(.done) ? done : remote.done, reminderID: remote.reminderID)
+        }
+
+        func dueComponents(preserving previous: DateComponents?) -> DateComponents? {
+            guard let due else { return nil }
+            let calendar = Calendar(identifier: .gregorian)
+            var components = calendar.dateComponents([.calendar, .year, .month, .day], from: due)
+            components.timeZone = previous?.timeZone
+            components.hour = previous?.hour
+            components.minute = previous?.minute
+            components.second = previous?.second
+            return components
+        }
     }
 
-    @Published private(set) var items: [Item] = []
+    private struct SyncedList: Codable {
+        let listID: String
+        let items: [Item]
+    }
+
+    @Published private var records: [Item] = []
     @Published private(set) var error: String?
-    private var loaded = false
+    @Published private(set) var reminderError: String?
+    @Published private(set) var requesting = false
+    @Published private(set) var needsAccess = false
+    @Published private(set) var listID: String?
+    @Published private(set) var missingList = false
+    private lazy var reminders = EKEventStore()
+    private var observer: AnyCancellable?
+    private var syncTask: Task<Void, Never>?
+    @Published private(set) var loaded = false
     private let url = NotchStorage.directory.appending(path: "Todos/items.json")
 
-    var preview: [Item] { Array(items.lazy.filter { $0.isToday && !$0.done }.prefix(3)) }
+    var items: [Item] { records.filter { !$0.deleted } }
+    var preview: [Item] { Array(records.lazy.filter { !$0.deleted && $0.isToday && !$0.done }.prefix(3)) }
 
     func load() {
-        guard !loaded else { return }
+        if loaded {
+            refreshReminders()
+            return
+        }
         do {
-            items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: url))
+            let data = try Data(contentsOf: url)
+            if let list = try? JSONDecoder().decode(SyncedList.self, from: data) {
+                records = list.items
+                listID = list.listID
+            } else {
+                records = try JSONDecoder().decode([Item].self, from: data)
+            }
         } catch CocoaError.fileReadNoSuchFile {
-            items = []
+            records = []
         } catch {
             self.error = "Couldn’t read your tasks."
             return
         }
         loaded = true
         error = nil
+        refreshReminders()
     }
 
     func save(id: UUID?, title: String, due: Date?) -> Bool {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return false }
-        var updated = items
+        var updated = records
         if let id {
-            guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+            guard let index = records.firstIndex(where: { $0.id == id && !$0.deleted }) else { return false }
+            if updated[index].title != title { updated[index].mark(.title) }
+            if updated[index].due != due { updated[index].mark(.due) }
             updated[index].title = title
             updated[index].due = due
         } else {
@@ -238,26 +302,194 @@ final class LocalTodos: ObservableObject {
     }
 
     func toggle(_ id: UUID) {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        var updated = items
+        guard let index = records.firstIndex(where: { $0.id == id && !$0.deleted }) else { return }
+        var updated = records
         updated[index].done.toggle()
+        updated[index].mark(.done)
         _ = persist(updated)
     }
 
-    func remove(_ id: UUID) { _ = persist(items.filter { $0.id != id }) }
+    func remove(_ id: UUID) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        var updated = records
+        if updated[index].reminderID == nil { updated.remove(at: index) }
+        else { updated[index].changes = [.deleted] }
+        _ = persist(updated)
+    }
 
-    private func persist(_ updated: [Item]) -> Bool {
+    private func persist(_ updated: [Item], sync: Bool = true) -> Bool {
         guard loaded else { return false }
         do {
             _ = try NotchStorage.folder("Todos")
-            try JSONEncoder().encode(updated).write(to: url, options: .atomic)
-            items = updated
+            let encoder = JSONEncoder()
+            let data = try listID.map { try encoder.encode(SyncedList(listID: $0, items: updated)) }
+                ?? encoder.encode(updated)
+            try data.write(to: url, options: .atomic)
+            records = updated
             error = nil
+            if sync { refreshReminders() }
             return true
         } catch {
             self.error = "Couldn’t save your tasks."
             return false
         }
+    }
+
+    func connectReminders(newList: Bool = false) {
+        guard loaded, !requesting else { return }
+        let access = EKEventStore.authorizationStatus(for: .reminder)
+        if access == .denied || access == .restricted {
+            needsAccess = true
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        requesting = true
+        reminderError = nil
+        Task {
+            defer { requesting = false }
+            do {
+                if access != .fullAccess {
+                    NSApp.activate()
+                    guard try await reminders.requestFullAccessToReminders() else {
+                        needsAccess = true
+                        return
+                    }
+                }
+                needsAccess = EKEventStore.authorizationStatus(for: .reminder) != .fullAccess
+                guard !needsAccess else { return }
+                if listID == nil || (missingList && newList) {
+                    guard let source = reminders.defaultCalendarForNewReminders()?.source else {
+                        reminderError = "Set up a default list in Reminders, then try again."
+                        return
+                    }
+                    let list = EKCalendar(for: .reminder, eventStore: reminders)
+                    list.title = "Sela"
+                    list.source = source
+                    try reminders.saveCalendar(list, commit: true)
+                    let previousID = listID
+                    listID = list.calendarIdentifier
+                    let local = items.map { Item(id: $0.id, title: $0.title, due: $0.due, done: $0.done) }
+                    guard persist(local, sync: false) else {
+                        listID = previousID
+                        return
+                    }
+                    missingList = false
+                }
+                refreshReminders()
+            } catch {
+                reminderError = "Couldn’t connect to Reminders. Your tasks are saved locally."
+            }
+        }
+    }
+
+    private func refreshReminders() {
+        guard let listID else { return }
+        if observer == nil {
+            observer = NotificationCenter.default.publisher(for: .EKEventStoreChanged, object: reminders)
+                .receive(on: RunLoop.main).sink { [weak self] _ in self?.refreshReminders() }
+        }
+        syncTask?.cancel()
+        syncTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard let self else { return }
+            let blocked = EKEventStore.authorizationStatus(for: .reminder) != .fullAccess
+            if needsAccess != blocked { needsAccess = blocked }
+            guard !needsAccess else { return }
+            guard let list = reminders.calendar(withIdentifier: listID) else {
+                missingList = true
+                reminderError = "The previous list is unavailable. Your tasks are saved locally."
+                return
+            }
+            if missingList { missingList = false }
+            guard list.allowedEntityTypes.contains(.reminder), list.allowsContentModifications else {
+                reminderError = "The Sela list is read-only. Your tasks are saved locally."
+                return
+            }
+            let predicate = reminders.predicateForReminders(in: [list])
+            let result: [Item]? = await withCheckedContinuation { continuation in
+                reminders.fetchReminders(matching: predicate) { @Sendable values in
+                    continuation.resume(returning: values?.map { Item.snapshot($0) })
+                }
+            }
+            guard !Task.isCancelled else { return }
+            guard let result, EKEventStore.authorizationStatus(for: .reminder) == .fullAccess,
+                  let currentList = reminders.calendar(withIdentifier: listID), currentList.allowsContentModifications else {
+                reminderError = "Couldn’t read Reminders. Your tasks are saved locally."
+                return
+            }
+            do {
+                try reconcile(result, in: currentList)
+                if reminderError != nil { reminderError = nil }
+            } catch {
+                reminders.reset()
+                reminderError = "Couldn’t sync Reminders. Your changes are saved locally."
+            }
+        }
+    }
+
+    private func reconcile(_ fetched: [Item], in list: EKCalendar) throws {
+        enum SyncError: Error { case staleReminder }
+        var remaining: [String: Item] = [:]
+        for task in fetched {
+            if let id = task.reminderID { remaining[id] = task }
+        }
+        var pending = records
+        var merged: [Item] = []
+        var saved: [Int: EKReminder] = [:]
+        var wrote = false
+        for (index, item) in records.enumerated() {
+            var remote = item.reminderID.flatMap { remaining.removeValue(forKey: $0) }
+            remote?.id = item.id
+            let change = item.merged(with: remote)
+            if change == remote {
+                if let remote { merged.append(remote) }
+                continue
+            }
+            let reminder: EKReminder
+            if let id = remote?.reminderID {
+                guard let existing = reminders.calendarItem(withIdentifier: id) as? EKReminder,
+                      existing.calendar?.calendarIdentifier == list.calendarIdentifier else {
+                    throw SyncError.staleReminder
+                }
+                reminder = existing
+            } else {
+                reminder = EKReminder(eventStore: reminders)
+                reminder.calendar = list
+            }
+            wrote = true
+            guard let task = change else {
+                try reminders.remove(reminder, commit: false)
+                continue
+            }
+            if remote?.title != task.title { reminder.title = task.title }
+            if remote?.due != task.due {
+                reminder.dueDateComponents = task.dueComponents(preserving: reminder.dueDateComponents)
+            }
+            if remote?.done != task.done, reminder.isCompleted != task.done {
+                reminder.isCompleted = task.done
+            }
+            try reminders.save(reminder, commit: false)
+            if remote == nil {
+                pending[index].reminderID = reminder.calendarItemIdentifier
+                pending[index].changes = [.new]
+            }
+            saved[merged.count] = reminder
+            merged.append(task)
+        }
+        // Journal the assigned IDs before commit so retrying an interrupted import doesn't add duplicates.
+        if pending != records, !persist(pending, sync: false) {
+            reminders.reset()
+            return
+        }
+        if wrote { try reminders.commit() }
+        for (index, reminder) in saved { merged[index] = Item.snapshot(reminder, id: merged[index].id) }
+        let imported = fetched.reversed().compactMap { task in
+            task.reminderID.flatMap { remaining.removeValue(forKey: $0) }
+        }
+        let updated = imported + merged
+        if updated != records { _ = persist(updated, sync: false) }
     }
 }
 
@@ -423,6 +655,10 @@ final class ClipboardHistory: ObservableObject {
         let kind: Kind
         let text: String?
         var pinned: Bool? = nil
+
+        func matches(_ query: String) -> Bool {
+            query.isEmpty || (text ?? "Screenshot").localizedStandardContains(query)
+        }
     }
 
     @Published private(set) var items: [Item] = []
@@ -432,6 +668,7 @@ final class ClipboardHistory: ObservableObject {
     @Published private(set) var error: String?
     private var timer: Timer?
     private var expiration: Task<Void, Never>?
+    private var thumbnails: [UUID: NSImage] = [:]
     private var change = NSPasteboard.general.changeCount
     static let sampleInterval: TimeInterval = 0.125
     static let maxPins = 20
@@ -467,13 +704,16 @@ final class ClipboardHistory: ObservableObject {
     }
 
     func thumbnail(_ item: Item) -> NSImage? {
+        if let image = thumbnails[item.id] { return image }
         guard item.kind == .image,
               let source = CGImageSourceCreateWithURL(imageURL(item.id) as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 96
+                kCGImageSourceThumbnailMaxPixelSize: 320
               ] as CFDictionary) else { return nil }
-        return NSImage(cgImage: image, size: .zero)
+        let thumbnail = NSImage(cgImage: image, size: .zero)
+        thumbnails[item.id] = thumbnail
+        return thumbnail
     }
 
     var orderedItems: [Item] {
@@ -601,7 +841,10 @@ final class ClipboardHistory: ObservableObject {
     }
 
     private func removeImages(_ removed: [Item]) {
-        for item in removed where item.kind == .image { try? FileManager.default.removeItem(at: imageURL(item.id)) }
+        for item in removed where item.kind == .image {
+            thumbnails[item.id] = nil
+            try? FileManager.default.removeItem(at: imageURL(item.id))
+        }
     }
 }
 
@@ -612,6 +855,17 @@ final class FileShelf: ObservableObject {
         let url: URL
         let staged: Bool
         let bookmark: Data?
+
+        var resolvedURL: URL {
+            guard let bookmark else { return url }
+            var stale = false
+            return (try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                             relativeTo: nil, bookmarkDataIsStale: &stale)) ?? url
+        }
+
+        func matches(_ query: String) -> Bool {
+            query.isEmpty || resolvedURL.lastPathComponent.localizedStandardContains(query)
+        }
     }
 
     @Published private(set) var items: [Item] = []
@@ -655,15 +909,8 @@ final class FileShelf: ObservableObject {
         return !urls.isEmpty
     }
 
-    func url(for item: Item) -> URL {
-        guard let bookmark = item.bookmark else { return item.url }
-        var stale = false
-        return (try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
-                         relativeTo: nil, bookmarkDataIsStale: &stale)) ?? item.url
-    }
-
     func reveal(_ item: Item) {
-        let url = url(for: item)
+        let url = item.resolvedURL
         guard FileManager.default.fileExists(atPath: url.path) else {
             error = "This file is no longer available."
             return

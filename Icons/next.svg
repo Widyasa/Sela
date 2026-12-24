@@ -1,1 +1,16 @@
-<svg width="9.95" height="9.95" viewBox="0 0 9.95 9.95" fill="none" xmlns="http://www.w3.org/2000/svg"><g><path transform="matrix(1 0 0 1 0.775 0.775)" d="M8.4 0L8.4 8.4M0 0L6.3 4.2L0 8.4L0 0Z" fill="none" stroke="#E4E7ED" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></g></svg>
+<!-- @license lucide-static v1.96.0 - ISC -->
+<svg
+  class="lucide lucide-skip-forward"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M21 4v16" />
+  <path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z" />
+</svg>

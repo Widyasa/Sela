@@ -30,7 +30,7 @@ func editorialFont(_ size: CGFloat, relativeTo style: Font.TextStyle) -> Font {
 }
 
 extension NotchFeature {
-    var figCraftIcon: String {
+    var lucideIcon: String {
         switch self {
         case .dashboard: "home"
         case .clock: "clock"
@@ -58,7 +58,7 @@ extension NotchFeature {
 }
 
 @MainActor
-struct FigCraftIcon: View {
+struct LucideIcon: View {
     let name: String
     var size: CGFloat = 16
     private static var images: [String: NSImage] = [:]
@@ -82,37 +82,49 @@ struct FigCraftIcon: View {
     }
 }
 
-struct NotchOutline: InsettableShape {
-    let bottomRadius: CGFloat
-    private(set) var insetAmount: CGFloat = 0
+struct NotchOutline: Shape {
+    static func duration(expanded: Bool) -> TimeInterval { expanded ? 0.28 : 0.22 }
 
-    static func shoulderWidth(for height: CGFloat) -> CGFloat {
-        min(16, height / 4)
+    var size: CGSize
+    var shift: CGFloat = 0
+
+    var animatableData: AnimatablePair<CGSize.AnimatableData, CGFloat> {
+        get { AnimatablePair(size.animatableData, shift) }
+        set { size.animatableData = newValue.first; shift = newValue.second }
     }
 
-    func inset(by amount: CGFloat) -> Self {
-        var copy = self
-        copy.insetAmount += amount
-        return copy
-    }
+    static func shoulderWidth(for height: CGFloat) -> CGFloat { min(34, height / 4) }
 
     func path(in rect: CGRect) -> Path {
-        let shoulder = min(Self.shoulderWidth(for: rect.height), rect.width / 4)
-        let upper = shoulder + insetAmount
-        let left = rect.minX + upper
-        let right = rect.maxX - upper
-        let top = rect.minY - insetAmount
-        let bottom = rect.maxY - insetAmount
-        let lower = min(bottomRadius - insetAmount, (right - left) / 2, bottom - top - upper)
-        guard lower > 0 else { return Path() }
+        guard size.width > 0, size.height > 0 else { return Path() }
+        let shoulder = Self.shoulderWidth(for: size.height)
+        let center = rect.midX - min(shift, max(0, (rect.width - size.width) / 2 - shoulder))
+        let left = center - size.width / 2, right = center + size.width / 2
+        let top = rect.minY, bottom = top + size.height
+        let radius = min(45, size.height / 4, size.width / 2)
 
-        // The fill closes across the screen edge. Leave the rim open between the two shoulders.
+        // Two mirrored cubics meet each straight edge with zero curvature.
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: top))
-        path.addArc(tangent1End: CGPoint(x: left, y: top), tangent2End: CGPoint(x: left, y: bottom), radius: upper)
-        path.addArc(tangent1End: CGPoint(x: left, y: bottom), tangent2End: CGPoint(x: right, y: bottom), radius: lower)
-        path.addArc(tangent1End: CGPoint(x: right, y: bottom), tangent2End: CGPoint(x: right, y: top), radius: lower)
-        path.addArc(tangent1End: CGPoint(x: right, y: top), tangent2End: CGPoint(x: rect.maxX, y: top), radius: upper)
+        func corner(from start: CGPoint, via vertex: CGPoint, to end: CGPoint) {
+            func point(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
+                CGPoint(x: vertex.x + u * (start.x - vertex.x) + v * (end.x - vertex.x),
+                        y: vertex.y + u * (start.y - vertex.y) + v * (end.y - vertex.y))
+            }
+            path.addCurve(to: point(0.22, 0.22), control1: point(0.67, 0), control2: point(0.44, 0))
+            path.addCurve(to: end, control1: point(0, 0.44), control2: point(0, 0.67))
+        }
+        let start = CGPoint(x: left - shoulder, y: top)
+        path.move(to: start)
+        corner(from: start, via: CGPoint(x: left, y: top), to: CGPoint(x: left, y: top + shoulder))
+        path.addLine(to: CGPoint(x: left, y: bottom - radius))
+        corner(from: CGPoint(x: left, y: bottom - radius), via: CGPoint(x: left, y: bottom),
+               to: CGPoint(x: left + radius, y: bottom))
+        path.addLine(to: CGPoint(x: right - radius, y: bottom))
+        corner(from: CGPoint(x: right - radius, y: bottom), via: CGPoint(x: right, y: bottom),
+               to: CGPoint(x: right, y: bottom - radius))
+        path.addLine(to: CGPoint(x: right, y: top + shoulder))
+        corner(from: CGPoint(x: right, y: top + shoulder), via: CGPoint(x: right, y: top),
+               to: CGPoint(x: right + shoulder, y: top))
         return path
     }
 }
@@ -134,32 +146,53 @@ struct NotchView: View {
     }
 
     var body: some View {
+        let floating = model.layout == .floating
+        let layout = model.compactLayout
+        let expandedSize = model.expandedSize
+        let surface = model.expanded
+            ? CGSize(width: expandedSize.width, height: expandedSize.height - (floating ? 60 : 0))
+            : CGSize(width: layout.width, height: model.topInset)
+        let shift = model.expanded ? 0 : (layout.leftWingWidth - layout.mainWingWidth) / 2
+        let duration = NotchOutline.duration(expanded: model.expanded)
+        let motion: Animation? = reduceMotion ? nil : model.expanded
+            ? .timingCurve(0.24, 0.68, 0.32, 1, duration: duration)
+            : .easeInOut(duration: duration)
+        // Reveal the text once the moving edges have cleared the content.
+        let reveal: AnyTransition = reduceMotion ? .identity : .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.11).delay(0.14)),
+            removal: .opacity.animation(.easeOut(duration: 0.055))
+        )
         GeometryReader { geometry in
-            // Reserve the floating dock's space gradually as the window opens and closes.
-            let expansion = min(1, max(0, geometry.size.height - model.topInset) / max(1, model.expandedSize.height - model.topInset))
-            let surfaceHeight = max(0, geometry.size.height - (model.layout == .floating ? 60 * expansion : 0))
-            let radius = min(38, 8 + max(0, surfaceHeight - model.topInset) / 5)
-            let outline = NotchOutline(bottomRadius: radius)
-            ZStack(alignment: .top) {
-                outline.fill(.black)
-                    .glassRim(outline, tint: .white, intensity: model.expanded ? 0.65 : 0.23)
-                    .frame(height: surfaceHeight)
-                ZStack {
+            Color.black
+                .overlay(alignment: .top) {
                     if model.expanded {
                         expanded
-                            .frame(width: model.expandedSize.width, height: model.expandedSize.height)
-                            .position(x: geometry.size.width / 2, y: model.expandedSize.height / 2)
-                            .transition(.opacity)
+                            .frame(width: expandedSize.width, height: expandedSize.height)
+                            .overlay(alignment: .bottom) {
+                                if !floating { tabButtons.padding(.bottom, 13) }
+                            }
+                            .transition(reveal)
                     } else {
-                        compact
-                            .position(x: geometry.size.width / 2, y: model.topInset / 2)
-                            .transition(.opacity)
+                        compact.offset(x: geometry.size.width > layout.width + 2 * model.topInset ? -shift : 0)
+                            .transition(reveal)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: model.expanded)
-            }
+                .mask {
+                    NotchOutline(size: surface, shift: shift)
+                        .animation(motion, value: surface)
+                }
+                .overlay(alignment: .top) {
+                    if model.expanded, floating {
+                        tabButtons
+                            .offset(y: expandedSize.height - 51)
+                            .animation(motion, value: expandedSize)
+                            .transition(.opacity.combined(with: .offset(y: -12)))
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.expanded)
         }
         .environment(\.colorScheme, .dark)
+        .buttonStyle(GlassAction())
         .tint(panelTint)
         .onExitCommand { model.collapse() }
     }
@@ -194,11 +227,11 @@ struct NotchView: View {
         Button { model.openCompactActivity(feature) } label: {
             Group {
                 if feature == .ai, aiIsFinished {
-                    FigCraftIcon(name: "check", size: 10)
+                    LucideIcon(name: "check", size: 10)
                 } else if feature == .music, let track = music.playingTrack {
                     TrackArtwork(track: track, size: 16, radius: 4)
                 } else {
-                    FigCraftIcon(name: feature.figCraftIcon, size: 11)
+                    LucideIcon(name: feature.lucideIcon, size: 11)
                 }
             }
             .foregroundStyle(feature == .ai && aiIsFinished ? doneTint : feature.accent)
@@ -218,7 +251,7 @@ struct NotchView: View {
                         CompactMotion(wave: true, tint: music.playingProvider?.accent ?? musicTint)
                             .frame(width: 19, height: 14).accessibilityHidden(true)
                     } else if aiIsFinished {
-                        FigCraftIcon(name: "check", size: 12).foregroundStyle(doneTint)
+                        LucideIcon(name: "check", size: 12).foregroundStyle(doneTint)
                     } else {
                         CompactMotion(wave: false, tint: agentTint)
                             .frame(width: 19, height: 14).accessibilityHidden(true)
@@ -255,7 +288,7 @@ struct NotchView: View {
         let tint = completed ? doneTint : panelTint
         return Button(action: model.openCodexActivity) {
             HStack(spacing: 4) {
-                FigCraftIcon(name: completed ? "check" : "ai", size: 12)
+                LucideIcon(name: completed ? "check" : "ai", size: 12)
                 if !iconOnly { Text(title) }
             }
                 .font(.system(size: 10, weight: .semibold))
@@ -279,7 +312,7 @@ struct NotchView: View {
                         compactCountdown(clock.remaining(at: .now), icon: "pause")
                     } else {
                         TimelineView(.periodic(from: .now, by: 1)) {
-                            compactCountdown(clock.remaining(at: $0.date), icon: feature.figCraftIcon)
+                            compactCountdown(clock.remaining(at: $0.date), icon: feature.lucideIcon)
                         }
                     }
                 }
@@ -289,12 +322,12 @@ struct NotchView: View {
                         compactCountdown(reading.remaining(at: .now), icon: "pause")
                     } else {
                         TimelineView(.periodic(from: .now, by: 1)) {
-                            compactCountdown(reading.remaining(at: $0.date), icon: feature.figCraftIcon)
+                            compactCountdown(reading.remaining(at: $0.date), icon: feature.lucideIcon)
                         }
                     }
                 }
             case .ai:
-                FigCraftIcon(name: "ai", size: 15).foregroundStyle(aiIsFinished ? doneTint : agentTint)
+                LucideIcon(name: "ai", size: 15).foregroundStyle(aiIsFinished ? doneTint : agentTint)
             case .music:
                 if let track = music.playingTrack {
                     TrackArtwork(track: track, size: 20, radius: 5)
@@ -310,7 +343,7 @@ struct NotchView: View {
 
     private func compactCountdown(_ time: String, icon: String) -> some View {
         HStack(spacing: 4) {
-            FigCraftIcon(name: icon, size: 10)
+            LucideIcon(name: icon, size: 10)
             Text(time).monospacedDigit()
         }
     }
@@ -367,12 +400,10 @@ struct NotchView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            tabButtons.padding(.top, model.layout == .floating ? 14 : 12)
         }
         .padding(.top, model.topInset + 6)
         .padding(.horizontal, model.layout == .floating ? 18 : 22)
-        .padding(.bottom, model.layout == .floating ? 5 : 11)
+        .padding(.bottom, model.layout == .floating ? 75 : 69)
     }
 
     private func openSettings(section: SettingsSection) {
@@ -388,7 +419,7 @@ struct NotchView: View {
     private func chromeButton(_ title: String, icon: String, selected: Bool = false,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            FigCraftIcon(name: icon, size: 15)
+            LucideIcon(name: icon, size: 17)
                 .frame(width: 30, height: 30)
                 .foregroundStyle(selected ? panelTint : .white.opacity(0.9))
                 .glassControl(tint: selected ? panelTint : .white, prominent: selected)
@@ -400,7 +431,7 @@ struct NotchView: View {
     }
 
     private var tabButtons: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 2) {
             ForEach(model.tabs, id: \.self) { feature in
                 let selected = model.tab == feature && !model.showSettings
                 Button {
@@ -416,9 +447,8 @@ struct NotchView: View {
                 .help(feature.title)
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .modifier(DockMaterial())
+        .padding(4)
+        .background(model.layout == .floating ? Color.black : Color(white: 0.075), in: Capsule())
     }
 
     private var timer: some View {
@@ -457,7 +487,7 @@ struct NotchView: View {
                     }
                     HStack(spacing: 7) {
                         TextField("M:SS", text: $model.timerDuration)
-                            .textFieldStyle(.roundedBorder).frame(width: 76).monospacedDigit()
+                            .panelField().frame(width: 76).monospacedDigit()
                             .accessibilityLabel("Timer duration in minutes and seconds").onSubmit(startEnteredTimer)
                         Button("Start in Clock", action: startEnteredTimer)
                             .buttonStyle(GlassAction(tint: timerTint, prominent: model.clock == nil))
@@ -478,7 +508,7 @@ struct NotchView: View {
             }
             .buttonStyle(GlassAction())
         }
-        .panelCard(tint: timerTint)
+        .panelCard()
     }
 
     @ViewBuilder
@@ -521,7 +551,7 @@ struct NotchView: View {
                 aiActivity
             }
         }
-        .panelCard(tint: agentTint)
+        .panelCard()
     }
 
     private var aiActivity: some View {
@@ -534,7 +564,7 @@ struct NotchView: View {
                 ForEach(model.activities) { activity in
                     let tint = activity.phase == .running ? agentTint : activity.phase == .completed ? doneTint : .secondary
                     HStack(spacing: 9) {
-                        FigCraftIcon(name: activity.phase == .completed ? "check" : "ai", size: 13)
+                        LucideIcon(name: activity.phase == .completed ? "check" : "ai", size: 13)
                             .foregroundStyle(tint)
                         Text(activity.provider.title).font(editorialFont(13, relativeTo: .callout))
                         Spacer()
@@ -571,7 +601,7 @@ struct NotchView: View {
     private var chatGPTDesktop: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Label("ChatGPT Chat", systemImage: "macwindow").font(.callout.weight(.semibold))
+                Label { Text("ChatGPT Chat") } icon: { LucideIcon(name: "window") }.font(.callout.weight(.semibold))
                 Text(chatGPTConnectionMessage).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -632,7 +662,7 @@ struct NotchView: View {
                 ScrollView {
                     MusicPreferences(library: music).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .panelCard(tint: music.provider.accent)
+                .panelCard()
             case .general:
                 ScrollView {
                     generalSettings
@@ -656,15 +686,15 @@ struct NotchView: View {
                         Label {
                             Text(feature.title)
                         } icon: {
-                            FigCraftIcon(name: feature.figCraftIcon, size: 13).foregroundStyle(feature.accent)
+                            LucideIcon(name: feature.lucideIcon, size: 15).foregroundStyle(.secondary)
                         }
                     }
                     .disabled(model.enabledTabs.count == 1 && model.enabledTabs.contains(feature))
                     Spacer()
-                    Button { model.moveTab(feature, -1) } label: { Image(systemName: "chevron.up") }
+                    Button { model.moveTab(feature, -1) } label: { LucideIcon(name: "close") }
                         .disabled(model.tabOrder.first == feature)
                         .help("Move \(feature.title) earlier")
-                    Button { model.moveTab(feature, 1) } label: { Image(systemName: "chevron.down") }
+                    Button { model.moveTab(feature, 1) } label: { LucideIcon(name: "down") }
                         .disabled(model.tabOrder.last == feature)
                         .help("Move \(feature.title) later")
                 }
@@ -679,10 +709,14 @@ struct NotchView: View {
                     Label {
                             Text(feature.title)
                         } icon: {
-                            FigCraftIcon(name: feature.figCraftIcon, size: 13).foregroundStyle(feature.accent)
+                            LucideIcon(name: feature.lucideIcon, size: 15).foregroundStyle(.secondary)
                         }
                 }
                 .disabled(model.dashboardWidgets.count >= 4 && !model.dashboardWidgets.contains(feature))
+            }
+            if model.layout == .floating {
+                Toggle("Show Files below the dashboard", isOn: $model.showsFloatingFiles)
+                    .disabled(!model.enabledTabs.contains(.files))
             }
         }
         .font(.callout)
@@ -701,7 +735,7 @@ private struct LayoutChoice: View {
             HStack {
                 Text(layout.title).font(editorialFont(compact ? 13 : 16, relativeTo: .headline))
                 Spacer()
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                LucideIcon(name: selected ? "circle-check" : "circle")
                     .foregroundStyle(selected ? tint : .secondary).accessibilityHidden(true)
             }
             GeometryReader { geometry in
@@ -721,6 +755,7 @@ private struct LayoutChoice: View {
                             HStack(spacing: 3) {
                                 RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.88)).frame(width: width * 0.21)
                                 RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.88))
+                                RoundedRectangle(cornerRadius: 3).fill(.black.opacity(0.88)).frame(width: width * 0.24)
                             }
                             .frame(height: compact ? 9 : 21).padding(.horizontal, 6)
                         }
@@ -730,27 +765,13 @@ private struct LayoutChoice: View {
             }
             .frame(height: compact ? 54 : 123)
             .accessibilityHidden(true)
-            Text(layout == .floating ? "Clipboard and To-do float below" : "All widgets stay in the notch")
+            Text(layout == .floating ? "To-do, Clipboard and Files below" : "All widgets stay in the notch")
                 .font(editorialFont(11, relativeTo: .caption)).foregroundStyle(.secondary)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(selected ? Color(red: 0.075, green: 0.114, blue: 0.145) : Color(white: 0.067), in: shape)
-        .glassRim(shape, tint: tint, intensity: selected ? 1.85 : 0.85)
         .contentShape(shape)
-    }
-}
-
-private struct DockMaterial: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *), !reduceTransparency {
-            content.glassEffect(.regular, in: .capsule)
-                .glassRim(Capsule(), tint: .white)
-        } else {
-            content.background(Color(white: 0.10), in: Capsule()).glassRim(Capsule(), tint: .white)
-        }
     }
 }
 
@@ -761,11 +782,11 @@ private struct DockIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        FigCraftIcon(name: feature.figCraftIcon, size: selected ? 16 : 14)
-            .foregroundStyle(feature.accent)
-            .frame(width: 35, height: 35)
-            .glassControl(tint: selected ? feature.accent : .white, prominent: selected || hovering)
-            .contentShape(Circle())
+        LucideIcon(name: feature.lucideIcon, size: 17)
+            .foregroundStyle(.white.opacity(selected || hovering ? 1 : 0.68))
+            .frame(width: 38, height: 34)
+            .background(.white.opacity(selected ? 0.18 : hovering ? 0.09 : 0), in: Capsule())
+            .contentShape(Rectangle())
             .onHover { hovering = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: hovering)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: selected)
@@ -924,7 +945,7 @@ struct ActivityButtons: View {
                 Button {
                     model.chooseAlternate(feature)
                 } label: {
-                    FigCraftIcon(name: finished ? "check" : feature.figCraftIcon, size: 12)
+                    LucideIcon(name: finished ? "check" : feature.lucideIcon, size: 12)
                         .foregroundStyle(finished ? doneTint : feature.accent)
                         .frame(width: Self.buttonWidth)
                         .frame(maxHeight: .infinity)
@@ -945,18 +966,10 @@ struct ActivityButtons: View {
 }
 
 extension View {
-    func glassRim<S: InsettableShape>(_ shape: S, tint: Color, intensity: Double = 1) -> some View {
-        overlay {
-            shape.strokeBorder(
-                LinearGradient(stops: [
-                    .init(color: .white.opacity(0.33 * intensity), location: 0),
-                    .init(color: tint.opacity(0.16 * intensity), location: 0.34),
-                    .init(color: .white.opacity(0.07 * intensity), location: 0.65),
-                    .init(color: tint.opacity(0.29 * intensity), location: 1),
-                ], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8
-            )
-            .allowsHitTesting(false)
-        }
+    func panelField() -> some View {
+        textFieldStyle(.plain)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
     }
 
     func countdown(tint: Color, compact: Bool) -> some View {
@@ -969,10 +982,9 @@ extension View {
             Capsule().fill(LinearGradient(colors: [tint.opacity(prominent ? 0.26 : 0.085), .white.opacity(0.035)],
                                           startPoint: .topLeading, endPoint: .bottomTrailing))
         }
-        .glassRim(Capsule(), tint: tint, intensity: prominent ? 1.4 : 0.95)
     }
 
-    func panelCard(tint: Color = .white, padding: CGFloat = 14) -> some View {
+    func panelCard(padding: CGFloat = 14) -> some View {
         let shape = RoundedRectangle(cornerRadius: 19)
         return frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(padding)
@@ -981,7 +993,6 @@ extension View {
                                                     Color(red: 0.044, green: 0.050, blue: 0.058)],
                                           startPoint: .top, endPoint: .bottom))
             }
-            .glassRim(shape, tint: tint, intensity: 0.78)
     }
 }
 
@@ -1034,7 +1045,6 @@ private struct DashboardPane: View {
     let openLyrics: () -> Void
     let newTodo: () -> Void
     let configure: () -> Void
-    @State private var copiedItem: UUID?
 
     var body: some View {
         if widgets.isEmpty {
@@ -1047,13 +1057,13 @@ private struct DashboardPane: View {
         } else if compact, Set(widgets) == Set([.music, .calendar]) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
-                    nowPlaying(artworkSize: 50).panelCard(tint: musicProvider.accent, padding: 10)
+                    nowPlaying(artworkSize: 50).panelCard(padding: 10)
                         .frame(height: 72)
                     CalendarAgenda(calendar: calendar, compact: true)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 CalendarMonthGrid(calendar: calendar, compact: true)
-                    .panelCard(tint: calendarTint, padding: 11)
+                    .panelCard(padding: 11)
             }
         } else {
             GeometryReader { shelf in
@@ -1088,21 +1098,21 @@ private struct DashboardPane: View {
         case .music:
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 7) {
-                    FigCraftIcon(name: "music", size: 15).foregroundStyle(musicProvider.accent)
+                    LucideIcon(name: "music", size: 15).foregroundStyle(musicProvider.accent)
                     Text("Now Playing").font(editorialFont(13, relativeTo: .headline))
                 }
                 nowPlaying(artworkSize: min(artworkSize, compact ? 42 : 140))
             }
-            .panelCard(tint: musicProvider.accent, padding: 12)
+            .panelCard(padding: 12)
         case .calendar:
             VStack(alignment: .leading, spacing: 8) {
                 CalendarMonthGrid(calendar: calendar, compact: true)
                 Divider()
                 CalendarAgenda(calendar: calendar, compact: true)
             }
-            .panelCard(tint: calendarTint, padding: 12)
+            .panelCard(padding: 12)
         case .clipboard:
-            section(feature, title: feature.title, tint: clipboardTint) { clipboard }
+            ClipboardWidget(history: history, compact: true) { choose(.clipboard) }
         case .notes:
             section(feature, title: feature.title, tint: noteTint) {
                 if let note = notes.notes.first {
@@ -1140,7 +1150,7 @@ private struct DashboardPane: View {
                                         @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                FigCraftIcon(name: feature.figCraftIcon, size: 14).foregroundStyle(tint)
+                LucideIcon(name: feature.lucideIcon, size: 14).foregroundStyle(tint)
                 Text(title).font(editorialFont(13, relativeTo: .headline)).lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
@@ -1148,7 +1158,7 @@ private struct DashboardPane: View {
                     if feature == .todo { newTodo() }
                     else { choose(feature) }
                 } label: {
-                    FigCraftIcon(name: feature == .todo ? "plus" : "open", size: 12).frame(width: 23, height: 23)
+                    LucideIcon(name: feature == .todo ? "plus" : "open", size: 12).frame(width: 23, height: 23)
                         .glassControl(tint: tint, prominent: false)
                 }
                 .buttonStyle(.plain)
@@ -1158,7 +1168,7 @@ private struct DashboardPane: View {
             }
             content()
         }
-        .panelCard(tint: tint, padding: 10)
+        .panelCard(padding: 10)
     }
 
     private func nowPlaying(artworkSize: CGFloat) -> some View {
@@ -1242,52 +1252,10 @@ private struct DashboardPane: View {
 
     private func shortcut(icon: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            FigCraftIcon(name: icon, size: 13).foregroundStyle(tint)
+            LucideIcon(name: icon, size: 13).foregroundStyle(tint)
                 .frame(width: 32, height: 32).glassControl(tint: tint, prominent: false)
         }
         .buttonStyle(.plain).accessibilityLabel(label).help(label)
-    }
-
-    private var clipboard: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            if !history.enabled {
-                description("Keep recent text, links, and screenshots here.")
-                Button("Enable History") { history.setEnabled(true) }
-                    .controlSize(.small)
-            }
-            if let error = history.error { description(error) }
-            if history.items.isEmpty, history.enabled {
-                description("Copy text, a link, or a screenshot.")
-            }
-            ForEach(history.orderedItems.prefix(4)) { item in
-                Button {
-                    history.copy(item)
-                    copiedItem = item.id
-                } label: {
-                    HStack(spacing: 6) {
-                        if let thumbnail = history.thumbnail(item) {
-                            Image(nsImage: thumbnail).resizable().scaledToFit().frame(width: 17, height: 15)
-                        } else {
-                            FigCraftIcon(name: item.figCraftIcon, size: 12).frame(width: 17)
-                        }
-                        Text(item.text ?? "Screenshot").lineLimit(1)
-                        Spacer(minLength: 0)
-                        if copiedItem == item.id {
-                            Image(systemName: "checkmark").foregroundStyle(doneTint)
-                        } else if item.pinned == true {
-                            Image(systemName: "pin.fill").foregroundStyle(panelTint)
-                                .accessibilityLabel("Pinned")
-                        }
-                    }
-                    .font(editorialFont(11, relativeTo: .caption)).padding(.vertical, 3).padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(copiedItem == item.id ? .white.opacity(0.08) : .clear,
-                                in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help(copiedItem == item.id ? "Copied" : "Copy to clipboard")
-            }
-        }
     }
 
     private func description(_ message: String) -> some View {
@@ -1302,11 +1270,11 @@ private struct CalendarPane: View {
     var body: some View {
         HStack(alignment: .top, spacing: 13) {
             if compact {
-                CalendarAgenda(calendar: calendar, compact: true).panelCard(tint: calendarTint, padding: 12)
+                CalendarAgenda(calendar: calendar, compact: true).panelCard(padding: 12)
             }
             CalendarMonthGrid(calendar: calendar, compact: compact)
-                .panelCard(tint: calendarTint, padding: 12)
-            if !compact { CalendarAgenda(calendar: calendar).panelCard(tint: calendarTint) }
+                .panelCard(padding: 12)
+            if !compact { CalendarAgenda(calendar: calendar).panelCard() }
         }
     }
 }
@@ -1375,7 +1343,7 @@ private struct CalendarMonthGrid: View {
 
     private func monthButton(_ symbol: String, _ label: String, _ offset: Int) -> some View {
         Button { calendar.changeMonth(offset) } label: {
-            FigCraftIcon(name: symbol, size: 9).foregroundStyle(calendarTint).frame(width: 20, height: 20)
+            LucideIcon(name: symbol, size: 16).foregroundStyle(calendarTint).frame(width: 20, height: 20)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityLabel(label).help(label)
@@ -1435,6 +1403,43 @@ private struct CalendarAgenda: View {
     }
 }
 
+private struct PanelSearch: View {
+    let title: String
+    @Binding var query: String
+    var dismiss: (() -> Void)?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LucideIcon(name: "search", size: 13).foregroundStyle(.secondary)
+            TextField(title, text: $query)
+                .textFieldStyle(.plain).focused($focused)
+                .onAppear { if dismiss != nil { focused = true } }
+                .onKeyPress(.escape) {
+                    guard dismiss != nil || !query.isEmpty else { return .ignored }
+                    clear()
+                    return .handled
+                }
+            if !query.isEmpty || dismiss != nil {
+                Button(action: clear) {
+                    LucideIcon(name: "x", size: 12).frame(width: 20, height: 20).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(dismiss == nil ? "Clear search" : "Close search")
+            }
+        }
+        .font(.callout)
+        .padding(.leading, 10).padding(.trailing, 6)
+        .frame(height: 27)
+        .glassControl(tint: .white, prominent: false)
+    }
+
+    private func clear() {
+        query = ""
+        dismiss?()
+    }
+}
+
 private struct ClipboardPane: View {
     private enum Filter: String, CaseIterable {
         case all = "All", pinned = "Pinned", text = "Text", links = "Links", images = "Images"
@@ -1453,36 +1458,23 @@ private struct ClipboardPane: View {
     @ObservedObject var history: ClipboardHistory
     @State private var filter = Filter.all
 
-    private var filteredItems: [ClipboardHistory.Item] {
-        history.orderedItems.filter { item in
-            filter.matches(item) && (history.query.isEmpty ||
-                (item.text ?? "Screenshot").localizedCaseInsensitiveContains(history.query))
-        }
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Toggle("Clipboard history", isOn: Binding(get: { history.enabled }, set: history.setEnabled))
-                    .toggleStyle(.switch).controlSize(.small)
-                Spacer()
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
                 if !history.items.isEmpty {
-                    Button("Clear…") { history.confirmClear = true }
-                }
-            }
-            if !history.items.isEmpty {
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        FigCraftIcon(name: "search", size: 13).foregroundStyle(.secondary)
-                        TextField("Search clipboard", text: $history.query).textFieldStyle(.plain)
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .glassControl(tint: clipboardTint, prominent: false)
+                    PanelSearch(title: "Search clipboard", query: $history.query)
+                        .frame(minWidth: 110)
                     ForEach(Filter.allCases, id: \.self) { option in
                         Button(option.rawValue) { filter = option }
                             .buttonStyle(GlassAction(tint: filter == option ? .white : clipboardTint, prominent: filter == option))
                             .accessibilityAddTraits(filter == option ? .isSelected : [])
                     }
+                }
+                Toggle("History", isOn: Binding(get: { history.enabled }, set: history.setEnabled))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .accessibilityLabel("Clipboard history")
+                if !history.items.isEmpty {
+                    Button("Clear…") { history.confirmClear = true }.buttonStyle(GlassAction())
                 }
             }
             if let error = history.error {
@@ -1492,13 +1484,13 @@ private struct ClipboardPane: View {
                 Text(history.enabled ? "Copy text, a link, or a screenshot to see it here." : "Turn on history to keep up to 50 items for 24 hours.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                let items = filteredItems
+                let items = history.orderedItems.filter { filter.matches($0) && $0.matches(history.query) }
                 if items.isEmpty {
                     Text(filter == .pinned && history.query.isEmpty ? "Pinned items stay here." : "No matching items.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 5) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 288), spacing: 7)], spacing: 6) {
                             ForEach(items) { item in clipboardRow(item) }
                         }
                     }
@@ -1510,7 +1502,7 @@ private struct ClipboardPane: View {
         } message: {
             Text("This also removes pinned items.")
         }
-        .panelCard(tint: clipboardTint)
+        .panelCard(padding: 11)
     }
 
     private func clipboardRow(_ item: ClipboardHistory.Item) -> some View {
@@ -1524,7 +1516,7 @@ private struct ClipboardPane: View {
                     if let thumbnail = history.thumbnail(item) {
                         Image(nsImage: thumbnail).resizable().scaledToFit().frame(width: 34, height: 24)
                     } else {
-                        FigCraftIcon(name: item.figCraftIcon, size: 13).foregroundStyle(clipboardTint).frame(width: 24)
+                        LucideIcon(name: item.lucideIcon, size: 13).foregroundStyle(clipboardTint).frame(width: 24)
                     }
                     Text(item.text ?? "Screenshot").font(editorialFont(12, relativeTo: .callout)).lineLimit(1)
                     Spacer(minLength: 0)
@@ -1533,27 +1525,27 @@ private struct ClipboardPane: View {
             }
             .buttonStyle(.plain).help("Copy to clipboard")
             Button { history.togglePin(item.id) } label: {
-                Image(systemName: pinned ? "pin.fill" : "pin")
+                LucideIcon(name: "pin", size: 13)
                     .foregroundStyle(pinned ? panelTint : .secondary)
                     .frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel(pinLabel).help(pinLabel)
             Button { history.remove(item.id) } label: {
-                Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle())
+                LucideIcon(name: "x", size: 13).frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel("Remove clipboard item").help("Remove")
         }
-        .font(.callout).padding(6)
+        .font(.callout).padding(.horizontal, 6).padding(.vertical, 4)
         .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
 private extension ClipboardHistory.Item {
-    var figCraftIcon: String {
+    var lucideIcon: String {
         switch kind {
         case .link: "link"
         case .image: "file"
-        case .text: pinned == true ? "pin" : "clip"
+        case .text: "clip"
         }
     }
 
@@ -1582,7 +1574,9 @@ struct FloatingShelfView: View {
     var body: some View {
         GeometryReader { geometry in
             let widgets = model.shelfWidgets
-            HStack(spacing: 16) {
+            let width = max(0, geometry.size.width - CGFloat(widgets.count - 1) * 14)
+            let todoWidth = widgets.contains(.todo) ? (widgets.count == 1 ? width : width * 0.24) : 0
+            HStack(spacing: 14) {
                 if widgets.contains(.todo) {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
@@ -1592,18 +1586,31 @@ struct FloatingShelfView: View {
                             }
                             Spacer()
                             Button(action: model.composeTodo) {
-                                FigCraftIcon(name: "plus", size: 14).foregroundStyle(todoTint)
+                                LucideIcon(name: "plus", size: 14).foregroundStyle(todoTint)
                                     .frame(width: 32, height: 32).glassControl(tint: todoTint, prominent: false)
                             }
                             .buttonStyle(.plain).accessibilityLabel("New task")
                         }
                         TodoPreview(store: model.todos, spacious: true)
                     }
-                    .panelCard(tint: todoTint, padding: 15)
-                    .frame(width: widgets.contains(.clipboard) ? geometry.size.width * 0.24 : geometry.size.width)
+                    .panelCard(padding: 15)
+                    .frame(width: todoWidth)
                 }
                 if widgets.contains(.clipboard) {
-                    FloatingClipboard(history: model.clipboard) { model.choose(.clipboard) }
+                    ClipboardWidget(history: model.clipboard)
+                        .frame(width: (width - todoWidth) * (widgets.contains(.files) ? 0.57 : 1))
+                }
+                if widgets.contains(.files) {
+                    FileWidget(shelf: model.shelf)
+                        .overlay {
+                            if model.draggingFiles {
+                                Text("Release to add files")
+                                    .font(.headline).foregroundStyle(fileTint)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(Color(white: 0.08).opacity(0.95), in: RoundedRectangle(cornerRadius: 19))
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
             }
         }
@@ -1611,35 +1618,155 @@ struct FloatingShelfView: View {
     }
 }
 
-private struct FloatingClipboard: View {
-    @ObservedObject var history: ClipboardHistory
-    let open: () -> Void
+struct ShelfPages {
+    let rows: Int
+    let width: CGFloat
+    let capacity: Int
+    let count: Int
+
+    init(size: CGSize, items: Int, compact: Bool, feature: NotchFeature) {
+        let minimum: CGFloat = compact ? 180 : (feature == .files ? 128 : 140)
+        let columns = max(1, Int((size.width + 8) / (minimum + 8)))
+        width = max(0, (size.width + 8) / CGFloat(columns) - 8)
+        rows = compact ? max(1, Int((size.height - 33) / 22)) : 1
+        capacity = columns * rows
+        count = (items + capacity - 1) / capacity
+    }
+}
+
+private struct DashboardStrip<Item: Identifiable, Notice: View, Card: View>: View {
+    let feature: NotchFeature
+    let items: [Item]
+    @Binding var query: String
+    var compact = false
+    var open: (() -> Void)?
+    @ViewBuilder var notice: () -> Notice
+    @ViewBuilder var card: (Item) -> Card
+    @State private var searching = false
+    @State private var page: Int? = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 9) {
-                Text("Clipboard").font(editorialFont(19, relativeTo: .title3))
-                Text("Recent").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(action: open) {
-                    FigCraftIcon(name: "search", size: 13).frame(width: 32, height: 29)
-                        .glassControl(tint: .white, prominent: false)
+        GeometryReader { geometry in
+            let pages = ShelfPages(size: geometry.size, items: items.count, compact: compact, feature: feature)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 5) {
+                    if searching {
+                        PanelSearch(title: "Search \(feature.title.lowercased())", query: $query) { searching = false }
+                    } else {
+                        if compact, geometry.size.width > 205 { LucideIcon(name: feature.lucideIcon, size: 14) }
+                        Text(feature.title)
+                            .font(editorialFont(compact ? 13 : 19, relativeTo: compact ? .headline : .title3))
+                            .lineLimit(1).minimumScaleFactor(0.83).accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 0)
+                        if !compact, pages.count > 1 {
+                            Text("\((page ?? 0) + 1) / \(pages.count)")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .padding(.trailing, 4)
+                        }
+                        control("search", "Search \(feature.title.lowercased())") { searching = true }
+                    }
+                    if pages.count > 1 {
+                        let current = page ?? 0
+                        control("back", "Previous \(feature.title.lowercased()) page") { move(to: current - 1) }
+                            .disabled(current <= 0)
+                        control("chev", "Next \(feature.title.lowercased()) page") { move(to: current + 1) }
+                            .disabled(current >= pages.count - 1)
+                    }
+                    if let open, !searching { control("open", "Open \(feature.title)", action: open) }
                 }
-                .buttonStyle(.plain).accessibilityLabel("Open clipboard search")
+                .frame(height: 27)
+                notice()
+                if !items.isEmpty {
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 0) {
+                            ForEach(0..<pages.count, id: \.self) { index in
+                                LazyHGrid(rows: Array(repeating: GridItem(.flexible(), spacing: 2), count: pages.rows), spacing: 8) {
+                                    ForEach(items.dropFirst(index * pages.capacity).prefix(pages.capacity)) { item in
+                                        card(item).frame(width: pages.width)
+                                    }
+                                }
+                                .frame(width: geometry.size.width, alignment: .leading)
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: $page)
+                    // SwiftUI can leave the first page blank when filtering removes the visible page.
+                    .id(pages.count)
+                } else if !query.isEmpty {
+                    Text("No matching items.").font(.callout).foregroundStyle(.secondary)
+                }
             }
+            .onChange(of: query) { page = 0 }
+            .onChange(of: pages.count) { page = max(0, min(page ?? 0, pages.count - 1)) }
+        }
+        .panelCard(padding: compact ? 10 : 13)
+    }
+
+    private func move(to index: Int) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { page = index }
+    }
+
+    private func control(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            LucideIcon(name: icon, size: compact ? 13 : 15)
+                .frame(width: compact ? 22 : 27, height: compact ? 22 : 27)
+                .glassControl(tint: .white, prominent: false)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(label).help(label)
+    }
+}
+
+private struct ClipboardWidget: View {
+    @ObservedObject var history: ClipboardHistory
+    var compact = false
+    var open: (() -> Void)?
+    @State private var query = ""
+    @State private var copiedItem: UUID?
+
+    var body: some View {
+        DashboardStrip(feature: .clipboard, items: history.orderedItems.filter { $0.matches(query) },
+                       query: $query, compact: compact, open: open) {
             if !history.enabled {
                 Button("Enable History") { history.setEnabled(true) }.buttonStyle(GlassAction())
-            } else if history.items.isEmpty {
+            } else if history.items.isEmpty && query.isEmpty {
                 Text("Copy text, a link, or a screenshot.").font(.callout).foregroundStyle(.secondary)
             }
-            HStack(spacing: 9) {
-                ForEach(history.orderedItems.prefix(4)) { item in
-                    Button { history.copy(item) } label: { preview(item) }
-                        .buttonStyle(.plain).help("Copy to clipboard")
-                }
+            if let error = history.error { Text(error).font(.caption).foregroundStyle(panelTint) }
+        } card: { item in
+            Button {
+                history.copy(item)
+                copiedItem = item.id
+            } label: {
+                if compact { compactPreview(item) } else { preview(item) }
+            }
+            .buttonStyle(.plain).help(copiedItem == item.id ? "Copied" : "Copy to clipboard")
+        }
+    }
+
+    private func compactPreview(_ item: ClipboardHistory.Item) -> some View {
+        HStack(spacing: 6) {
+            if let thumbnail = history.thumbnail(item) {
+                Image(nsImage: thumbnail).resizable().scaledToFit().frame(width: 17, height: 15)
+            } else {
+                LucideIcon(name: item.lucideIcon, size: 12).frame(width: 17)
+            }
+            Text(item.text ?? "Screenshot").lineLimit(1)
+            Spacer(minLength: 0)
+            if copiedItem == item.id {
+                LucideIcon(name: "check", size: 12).foregroundStyle(doneTint)
+            } else if item.pinned == true {
+                LucideIcon(name: "pin", size: 11).foregroundStyle(panelTint)
             }
         }
-        .panelCard(tint: clipboardTint, padding: 13)
+        .font(editorialFont(11, relativeTo: .caption))
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
     }
 
     private func preview(_ item: ClipboardHistory.Item) -> some View {
@@ -1655,7 +1782,7 @@ private struct FloatingClipboard: View {
                     .background(swatch.fill, in: RoundedRectangle(cornerRadius: 9))
             } else if item.kind == .link {
                 VStack(spacing: 5) {
-                    FigCraftIcon(name: "link", size: 16).foregroundStyle(fileTint)
+                    LucideIcon(name: "link", size: 16).foregroundStyle(fileTint)
                     Text(item.text ?? "Link").lineLimit(2).multilineTextAlignment(.center)
                 }
                 .font(editorialFont(12, relativeTo: .caption))
@@ -1670,13 +1797,13 @@ private struct FloatingClipboard: View {
                 Text(swatch == nil ? item.kind.rawValue.capitalized : "Color")
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
-                if item.pinned == true { FigCraftIcon(name: "pin", size: 10).foregroundStyle(panelTint) }
+                if copiedItem == item.id { LucideIcon(name: "check", size: 12).foregroundStyle(doneTint) }
+                if item.pinned == true { LucideIcon(name: "pin", size: 10).foregroundStyle(panelTint) }
             }
         }
         .padding(9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(white: 0.095), in: shape)
-        .glassRim(shape, tint: .white, intensity: 0.65)
         .contentShape(shape)
     }
 }
@@ -1709,11 +1836,8 @@ private struct TodoCheck: View {
 
     var body: some View {
         Button(action: toggle) {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(item.done ? todoTint : .clear)
-                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(todoTint, lineWidth: 1) }
-                .overlay { if item.done { FigCraftIcon(name: "check", size: 10).foregroundStyle(.black) } }
-                .frame(width: 14, height: 14)
+            LucideIcon(name: item.done ? "circle-check" : "circle", size: 16)
+                .foregroundStyle(item.done ? todoTint : .white.opacity(0.6))
                 .frame(width: 22, height: 22).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1732,6 +1856,14 @@ private struct TodoPane: View {
     @State private var adding = false
     @State private var dated = false
     @State private var date = Date.now
+    @FocusState private var editingTitle: Bool
+
+    private var reminderAction: String {
+        if store.requesting { return "Connecting…" }
+        if store.needsAccess { return "Allow Reminders" }
+        if store.reminderError != nil { return "Retry sync" }
+        return store.listID == nil ? "Sync Reminders" : "Reminders"
+    }
 
     private var visible: [LocalTodos.Item] {
         store.items.filter { item in
@@ -1752,16 +1884,27 @@ private struct TodoPane: View {
                         .accessibilityAddTraits(filter == option ? .isSelected : [])
                 }
                 Spacer()
+                Button { store.connectReminders() } label: {
+                    HStack(spacing: 6) {
+                        LucideIcon(name: "refresh", size: 12)
+                        Text(reminderAction)
+                    }
+                }
+                .buttonStyle(GlassAction(tint: store.listID == nil ? .white : todoTint))
+                .disabled(store.requesting || !store.loaded)
+                .accessibilityLabel(reminderAction == "Reminders" ? "Sync Reminders" : reminderAction)
+                .help(store.listID == nil ? "Sync existing and new tasks with a dedicated Sela list in Reminders" :
+                            "Sync changes with the Sela list in Reminders")
                 Button { edit(nil) } label: {
-                    FigCraftIcon(name: "plus", size: 15).foregroundStyle(todoTint)
+                    LucideIcon(name: "plus", size: 15).foregroundStyle(todoTint)
                         .frame(width: 31, height: 31).glassControl(tint: todoTint, prominent: true)
                 }
                 .buttonStyle(.plain).accessibilityLabel("New task").help("New task")
             }
             if adding {
                 HStack {
-                    TextField("Task title", text: $title).textFieldStyle(.roundedBorder).onSubmit(save)
-                    Toggle("Due date", isOn: $dated).fixedSize()
+                    TextField("Task title", text: $title).panelField().focused($editingTitle).onSubmit(save)
+                    Toggle("Due date", isOn: $dated).toggleStyle(.switch).controlSize(.small).fixedSize()
                     if dated {
                         DatePicker("Due date", selection: $date, displayedComponents: .date).labelsHidden().fixedSize()
                     }
@@ -1773,7 +1916,18 @@ private struct TodoPane: View {
             if let error = store.error {
                 HStack {
                     Text(error).font(.caption).foregroundStyle(.secondary)
-                    Button("Retry", action: store.load).controlSize(.small)
+                    if !store.loaded { Button("Retry", action: store.load).buttonStyle(GlassAction()) }
+                }
+            } else if store.needsAccess {
+                Text("Allow Reminders in System Settings to sync. Tasks are saved locally.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let message = store.reminderError {
+                HStack {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                    if store.missingList {
+                        Button("Use a new Sela list") { store.connectReminders(newList: true) }
+                            .buttonStyle(GlassAction()).disabled(store.requesting)
+                    }
                 }
             }
             if visible.isEmpty {
@@ -1794,8 +1948,12 @@ private struct TodoPane: View {
                                     Text(due.formatted(date: .abbreviated, time: .omitted))
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
-                                Button { store.remove(item.id) } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(.plain).accessibilityLabel("Remove \(item.title)")
+                                Button { store.remove(item.id) } label: {
+                                    LucideIcon(name: "trash", size: 14).foregroundStyle(.secondary)
+                                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain).accessibilityLabel("Remove \(item.title)")
+                                .help(item.reminderID == nil ? "Remove task" : "Remove from To-do and Reminders")
                             }
                             .padding(.vertical, 5).padding(.horizontal, 3)
                         }
@@ -1803,7 +1961,7 @@ private struct TodoPane: View {
                 }
             }
         }
-        .panelCard(tint: todoTint)
+        .panelCard()
         .onChange(of: opensComposer, initial: true) { _, open in
             if open {
                 edit(nil)
@@ -1818,86 +1976,118 @@ private struct TodoPane: View {
         dated = item?.due != nil
         date = item?.due ?? .now
         adding = true
+        editingTitle = true
     }
 
     private func save() {
-        guard store.save(id: editing?.id, title: title, due: dated ? date : nil) else { return }
+        let current = editing.flatMap { original in store.items.first { $0.id == original.id } }
+        let updatedTitle = title == editing?.title ? current?.title ?? title : title
+        var due = dated ? date : nil
+        if let current, due == editing?.due { due = current.due }
+        guard store.save(id: current?.id, title: updatedTitle, due: due) else { return }
         if filter == .completed, editing == nil { filter = .all }
         adding = false
+    }
+}
+
+private struct FileWidget: View {
+    @ObservedObject var shelf: FileShelf
+    @State private var query = ""
+
+    var body: some View {
+        DashboardStrip(feature: .files, items: shelf.items.filter { $0.matches(query) }, query: $query) {
+            if shelf.items.isEmpty && query.isEmpty {
+                Label {
+                    Text("Drop files here").font(.callout)
+                } icon: {
+                    LucideIcon(name: "files", size: 18)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+            }
+            if let error = shelf.error { Text(error).font(.caption).foregroundStyle(panelTint) }
+        } card: { item in
+            FileTile(shelf: shelf, item: item)
+        }
     }
 }
 
 private struct ShelfPane: View {
     @ObservedObject var shelf: FileShelf
     let hovering: Bool
+    @State private var query = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                FigCraftIcon(name: "files", size: 17).foregroundStyle(fileTint)
-                Text("Drop files here").font(editorialFont(15, relativeTo: .headline)).foregroundStyle(fileTint)
-                Spacer()
-                if !shelf.items.isEmpty { Text("Drag tiles out to copy files").font(.caption).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 12) {
+                PanelSearch(title: "Search files", query: $query)
+                Text("Drop files here or drag a tile out to copy").font(.caption).foregroundStyle(.secondary)
+                    .fixedSize()
             }
+            if let error = shelf.error { Text(error).font(.caption).foregroundStyle(panelTint) }
             if shelf.items.isEmpty || hovering {
                 VStack(spacing: 9) {
-                    FigCraftIcon(name: "files", size: 27).foregroundStyle(fileTint)
+                    LucideIcon(name: "files", size: 27).foregroundStyle(fileTint)
                     Text(hovering ? "Release to add to the tray" : "Drag files into the tray")
                         .font(editorialFont(13, relativeTo: .callout)).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(hovering ? fileTint.opacity(0.11) : .white.opacity(0.025), in: RoundedRectangle(cornerRadius: 14))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14).strokeBorder(fileTint.opacity(hovering ? 0.65 : 0.2),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 4])).allowsHitTesting(false)
-                }
-            }
-            if let error = shelf.error { Text(error).font(.caption).foregroundStyle(panelTint) }
-            if !shelf.items.isEmpty, !hovering {
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 9) {
-                        ForEach(shelf.items) { item in
-                            fileTile(item)
+            } else {
+                let items = shelf.items.filter { $0.matches(query) }
+                if items.isEmpty {
+                    Text("No matching files.").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 8) {
+                            ForEach(items) { item in
+                                FileTile(shelf: shelf, item: item).frame(height: 80)
+                            }
                         }
                     }
                 }
             }
         }
-        .panelCard(tint: fileTint)
+        .panelCard(padding: 11)
     }
+}
 
-    private func fileTile(_ item: FileShelf.Item) -> some View {
-        let url = shelf.url(for: item)
+private struct FileTile: View {
+    let shelf: FileShelf
+    let item: FileShelf.Item
+
+    var body: some View {
+        let url = item.resolvedURL
         let name = url.lastPathComponent
-        return VStack(spacing: 4) {
-            VStack(spacing: 6) {
-                FigCraftIcon(name: url.hasDirectoryPath ? "files" : "file", size: 24).foregroundStyle(fileTint)
+        VStack(spacing: 3) {
+            VStack(spacing: 4) {
+                LucideIcon(name: url.hasDirectoryPath ? "files" : "file", size: 21).foregroundStyle(fileTint)
                 Text(name).font(editorialFont(12, relativeTo: .caption)).lineLimit(1).truncationMode(.middle)
             }
-            .frame(maxWidth: .infinity, minHeight: 54)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .overlay { FileDragHandle(url: url) }
             .help(name)
 
             HStack(spacing: 9) {
                 Button { shelf.reveal(item) } label: {
-                    FigCraftIcon(name: "files", size: 13).frame(width: 25, height: 23).contentShape(Rectangle())
+                    LucideIcon(name: "files", size: 13).frame(width: 25, height: 23).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Reveal \(name) in Finder").help("Reveal in Finder")
                 ShareLink(item: url) {
-                    Image(systemName: "square.and.arrow.up").frame(width: 25, height: 23).contentShape(Rectangle())
+                    LucideIcon(name: "share", size: 13).frame(width: 25, height: 23).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Share \(name)").help("Share file")
                 Button { shelf.remove(item) } label: {
-                    Image(systemName: "xmark").frame(width: 25, height: 23).contentShape(Rectangle())
+                    LucideIcon(name: "x", size: 13).frame(width: 25, height: 23).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Remove \(name) from tray").help("Remove from tray")
             }
             .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
         }
-        .padding(8)
-        .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 14))
-        .glassRim(RoundedRectangle(cornerRadius: 14), tint: fileTint, intensity: 0.7)
+        .padding(.vertical, 6).padding(.horizontal, 8)
+        .background(Color(white: 0.095), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -1906,84 +2096,100 @@ private struct NotesPane: View {
     @AppStorage("selectedSelaNote") private var selected = ""
     @State private var search = ""
     @State private var confirmDelete = false
-    @FocusState private var editing: Bool
+    @FocusState private var editing: UUID?
 
     private var current: LocalNotes.Note? {
         store.notes.first(where: { $0.id.uuidString == selected }) ?? store.notes.first
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                Menu {
-                    let matches = store.notes.filter { search.isEmpty || $0.text.localizedCaseInsensitiveContains(search) }
-                    ForEach(matches) { note in
-                        Button(note.title) { selected = note.id.uuidString }
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    PanelSearch(title: "Search notes", query: $search)
+                    Button {
+                        guard let id = store.create() else { return }
+                        search = ""
+                        selected = id.uuidString
+                        editing = id
+                    } label: {
+                        LucideIcon(name: "plus").foregroundStyle(noteTint)
+                            .frame(width: 31, height: 31).glassControl(tint: noteTint, prominent: true)
                     }
-                    if matches.isEmpty { Text("No matching notes") }
-                } label: {
-                    Text(current?.title ?? "Notes").font(editorialFont(16, relativeTo: .headline))
-                        .lineLimit(1).foregroundStyle(noteTint)
+                    .buttonStyle(.plain).accessibilityLabel("New note").help("New note")
                 }
-                .menuStyle(.borderlessButton)
-                .tint(noteTint)
-                .accessibilityLabel("Choose note")
-                Spacer(minLength: 5)
-                HStack(spacing: 5) {
-                    FigCraftIcon(name: "search", size: 11).foregroundStyle(.secondary)
-                    TextField("Search notes", text: $search).textFieldStyle(.plain).frame(width: 107)
+                let currentID = current?.id
+                let matches = store.notes.filter { search.isEmpty || $0.text.localizedStandardContains(search) }
+                if matches.isEmpty {
+                    Text(search.isEmpty ? "No notes yet." : "No matching notes.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 8).padding(.vertical, 6).glassControl(tint: .white, prominent: false)
-                Button {
-                    guard let id = store.create() else { return }
-                    search = ""
-                    selected = id.uuidString
-                    editing = true
-                } label: {
-                    FigCraftIcon(name: "plus", size: 13).foregroundStyle(noteTint)
-                        .frame(width: 27, height: 27).glassControl(tint: noteTint, prominent: false)
-                }
-                .buttonStyle(.plain).accessibilityLabel("New note").help("New note")
-                if current != nil {
-                    Button { confirmDelete = true } label: {
-                        Image(systemName: "trash").font(.caption).frame(width: 27, height: 27)
-                            .glassControl(tint: .white, prominent: false)
+                ScrollView {
+                    LazyVStack(spacing: 4) {
+                        ForEach(matches) { note in
+                            let active = currentID == note.id
+                            Button {
+                                selected = note.id.uuidString
+                            } label: {
+                                Text(note.title).font(editorialFont(13, relativeTo: .headline)).lineLimit(1)
+                                    .foregroundStyle(active ? noteTint : .white)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                                    .background(active ? noteTint.opacity(0.12) : .white.opacity(0.035),
+                                                in: RoundedRectangle(cornerRadius: 9))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                        }
                     }
-                    .buttonStyle(.plain).accessibilityLabel("Delete Note").help("Delete note")
                 }
             }
-            Divider()
-            if let error = store.error {
-                HStack {
-                    Text(error).font(.caption).foregroundStyle(.secondary)
-                    Button("Retry") {
-                        store.load()
-                        store.save()
-                    }.buttonStyle(GlassAction())
+            .panelCard(padding: 12)
+            .frame(width: 232)
+
+            VStack(alignment: .leading, spacing: 9) {
+                if let error = store.error {
+                    HStack {
+                        Text(error).font(.caption).foregroundStyle(.secondary)
+                        Button("Retry") {
+                            store.load()
+                            store.save()
+                        }
+                    }
+                }
+                if let note = current {
+                    HStack {
+                        Text("On My Mac").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button { confirmDelete = true } label: {
+                            LucideIcon(name: "trash", size: 15).frame(width: 29, height: 29)
+                                .glassControl(tint: .white, prominent: false)
+                        }
+                        .buttonStyle(.plain).accessibilityLabel("Delete Note").help("Delete note")
+                    }
+                    TextEditor(text: Binding(
+                        get: { store.notes.first(where: { $0.id == note.id })?.text ?? "" },
+                        set: { store.update(note.id, text: $0) }
+                    ))
+                    .font(editorialFont(14, relativeTo: .body))
+                    .scrollContentBackground(.hidden)
+                    .accessibilityLabel("Note text")
+                    .focused($editing, equals: note.id)
+                    .id(note.id)
+                } else {
+                    Text("Create a note to start writing.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            if let note = current {
-                TextEditor(text: Binding(
-                    get: { store.notes.first(where: { $0.id == note.id })?.text ?? "" },
-                    set: { store.update(note.id, text: $0) }
-                ))
-                .font(editorialFont(13, relativeTo: .body))
-                .scrollContentBackground(.hidden)
-                .accessibilityLabel("Note text")
-                .focused($editing)
-                .id(note.id)
-            } else {
-                Text("Create a note to start writing.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            }
+            .panelCard()
         }
         .confirmationDialog("Delete this note?", isPresented: $confirmDelete, presenting: current) { note in
             Button("Delete Note", role: .destructive) { store.remove(note.id) }
         }
         .onAppear(perform: store.load)
         .onDisappear(perform: store.save)
-        .panelCard(tint: noteTint)
     }
 }
 
@@ -2035,7 +2241,7 @@ private struct PomodoroPane: View {
                     .onChange(of: mode) { _, _ in minutes = "" }
 
                     HStack {
-                        TextField("\(mode.defaultMinutes)", text: $minutes).textFieldStyle(.roundedBorder)
+                        TextField("\(mode.defaultMinutes)", text: $minutes).panelField()
                             .monospacedDigit().accessibilityLabel("Session length in minutes")
                             .onSubmit(start)
                         Text("min").foregroundStyle(.secondary)
@@ -2049,7 +2255,7 @@ private struct PomodoroPane: View {
         }
         .padding(compact ? 2 : 6)
         .frame(maxHeight: .infinity)
-        .panelCard(tint: focusTint)
+        .panelCard()
     }
 
     private func start() {
@@ -2097,7 +2303,7 @@ private struct TrackArtwork: View {
     private var placeholder: some View {
         ZStack {
             Color.white.opacity(0.08)
-            Image(systemName: "music.note").font(.system(size: min(size * 0.48, 18))).foregroundStyle(panelTint)
+            LucideIcon(name: "music", size: min(size * 0.55, 20)).foregroundStyle(panelTint)
         }
     }
 }
@@ -2136,7 +2342,7 @@ private struct SpotifyLikeSettings: View {
         VStack(alignment: .leading, spacing: 6) {
             if likes.authorized {
                 HStack {
-                    Label("Spotify Likes connected", systemImage: "checkmark.circle").foregroundStyle(spotifyTint)
+                    Label { Text("Spotify Likes connected") } icon: { LucideIcon(name: "circle-check") }.foregroundStyle(spotifyTint)
                     Button("Disconnect", action: likes.disconnect)
                 }
             } else {
@@ -2144,7 +2350,7 @@ private struct SpotifyLikeSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text(SpotifyLikes.callback).font(.caption.monospaced()).textSelection(.enabled)
                 HStack {
-                    TextField("Spotify Client ID", text: $clientID).textFieldStyle(.roundedBorder)
+                    TextField("Spotify Client ID", text: $clientID).panelField()
                         .disabled(likes.connecting)
                     if likes.connecting {
                         Button("Cancel", action: likes.disconnect)
@@ -2194,12 +2400,9 @@ private struct SpotifyLikeButton: View {
                     }
                 }
             } label: {
-                Group {
-                    if liked == true { Image(systemName: "heart.fill") }
-                    else { FigCraftIcon(name: "heart", size: 14) }
-                }
-                .foregroundStyle(spotifyTint).frame(width: compact ? 28 : 39, height: compact ? 28 : 39)
-                .glassControl(tint: spotifyTint, prominent: liked == true)
+                LucideIcon(name: liked == true ? "heart-filled" : "heart")
+                    .foregroundStyle(spotifyTint).frame(width: compact ? 28 : 39, height: compact ? 28 : 39)
+                    .glassControl(tint: spotifyTint, prominent: liked == true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
@@ -2250,9 +2453,9 @@ private struct MusicPane: View {
     var body: some View {
         GeometryReader { geometry in
             HStack(alignment: .top, spacing: 13) {
-                player.panelCard(tint: accent, padding: compact ? 11 : 14)
+                player.panelCard(padding: compact ? 11 : 14)
                     .frame(width: (geometry.size.width - 13) * 0.47)
-                lyricsCard.panelCard(tint: accent, padding: compact ? 11 : 14)
+                lyricsCard.panelCard(padding: compact ? 11 : 14)
             }
         }
     }
@@ -2271,7 +2474,7 @@ private struct MusicPane: View {
                 TrackLyrics(library: library, track: track, compact: compact, accent: accent).id(track.identity)
             } else {
                 VStack(spacing: compact ? 6 : 12) {
-                    FigCraftIcon(name: "notes", size: compact ? 18 : 24).foregroundStyle(.secondary)
+                    LucideIcon(name: "notes", size: compact ? 18 : 24).foregroundStyle(.secondary)
                     if library.track != nil {
                         Text("Follow the song line by line")
                             .font(editorialFont(compact ? 11 : 13, relativeTo: .callout)).foregroundStyle(.secondary)
@@ -2328,12 +2531,12 @@ private struct MusicPane: View {
                 HStack {
                     providerMenu
                     Spacer()
-                    Button(action: openSetup) { FigCraftIcon(name: "settings", size: 13) }
+                    Button(action: openSetup) { LucideIcon(name: "settings", size: 13) }
                         .buttonStyle(GlassAction())
                         .accessibilityLabel("Music settings")
                 }
                 VStack(spacing: 8) {
-                    FigCraftIcon(name: "music", size: 24).foregroundStyle(accent)
+                    LucideIcon(name: "music", size: 24).foregroundStyle(accent)
                     Text(library.errors[library.provider] ?? emptyDescription)
                         .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     HStack {
@@ -2378,7 +2581,7 @@ private struct MusicPane: View {
             let favorite = track.favorited == true
             let label = favorite ? "Remove Favorite in Apple Music" : "Favorite in Apple Music"
             Button { library.toggleAppleFavorite(track) } label: {
-                Image(systemName: favorite ? "star.fill" : "star")
+                LucideIcon(name: favorite ? "star-filled" : "star")
                     .foregroundStyle(musicTint).frame(width: compact ? 28 : 39, height: compact ? 28 : 39)
                     .glassControl(tint: musicTint, prominent: favorite)
             }
@@ -2416,7 +2619,7 @@ private struct MusicPane: View {
         Button {
             library.run(command, provider: library.provider, userInitiated: true)
         } label: {
-            FigCraftIcon(name: icon, size: compact ? 12 : 15)
+            LucideIcon(name: icon, size: compact ? 15 : 18)
                 .frame(width: compact ? 28 : 39, height: compact ? 28 : 39)
                 .foregroundStyle(prominent ? accent : .white.opacity(0.9))
                 .glassControl(tint: prominent ? accent : .white, prominent: prominent)

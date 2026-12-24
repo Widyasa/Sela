@@ -1,1 +1,16 @@
-<svg width="16.85" height="16.85" viewBox="0 0 16.85 16.85" fill="none" xmlns="http://www.w3.org/2000/svg"><g><path transform="matrix(1 0 0 1 0.775 0.775)" d="M7.654 3.4L7.654 7.65L11.054 9.35M7.654 0C11.878 0.002 15.301 3.428 15.3 7.652C15.299 11.876 11.874 15.3 7.65 15.3C3.426 15.3 0.001 11.876 0 7.652C-0.001 3.428 3.422 0.002 7.646 0L7.654 0Z" fill="none" stroke="#FF9230" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/></g></svg>
+<!-- @license lucide-static v1.96.0 - ISC -->
+<svg
+  class="lucide lucide-clock"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="12" r="10" />
+  <path d="M12 6v6l4 2" />
+</svg>
